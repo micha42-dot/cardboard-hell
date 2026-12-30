@@ -3773,14 +3773,36 @@ globalThis.makeActors = function () {
     data[end++]=p[3];data[end++]=p[4];data[end++]=p[5];data[end++]=p[6];
     data[end++]=p[7];data[end++]=p[8];data[end++]=p[9];data[end++]=0;
   }
+  function onPath([x,y,z,...rest]) {
+    const p=min(max(0,-10*z),bodyPath.length-1.001),i=Math.floor(p);
+    const [u,v,c,s]=lerp(bodyPath[i],bodyPath[i+1],p-i);
+    return [u+c*x,y,v+s*x,...rest];
+  }
+  // The maze chooses a direction every 10 cm. Average the centreline
+  // before laying out the hips and cuffs, so an alternating left/right
+  // choice along a wall cannot twist each ring in the opposite direction.
+  function bodyCurve(path) {
+    if(!path || path.length<3) return path;
+    const points=path.map(([x,z],i)=>{
+      if(i===0 || i===path.length-1) return [x,z];
+      const span=min(3,i,path.length-1-i);
+      let a=0,b=0;
+      for(let j=1;j<=span;j++) {
+        a+=path[i-j][0]+path[i+j][0]-2*x;
+        b+=path[i-j][1]+path[i+j][1]-2*z;
+      }
+      const k=min(1/(2*span+1),.057/(hypot(a,b)||1));
+      return [x+a*k,z+b*k];
+    });
+    return points.map(([x,z],i)=>{
+      if(!i) return [0,0,1,0];
+      const a=points[max(0,i-2)],b=points[min(points.length-1,i+2)];
+      const dx=b[0]-a[0],dz=b[1]-a[1],length=hypot(dx,dz);
+      return length>.001?[x,z,-dz/length,dx/length]:path[i];
+    });
+  }
   function tube(sections,material,n=12,value=1) {
-    if(bodyPath && bodyPath.length>1) {
-      sections=sections.map(([x,y,z,...rest])=>{
-        const p=min(max(0,-10*z),bodyPath.length-1.001),i=Math.floor(p);
-        const [u,v,c,s]=lerp(bodyPath[i],bodyPath[i+1],p-i);
-        return [u+c*x,y,v+s*x,...rest];
-      });
-    }
+    if(bodyPath && bodyPath.length>1) sections=sections.map(onPath);
     let prev,reference;
     for(let i=0;i<sections.length;i++) {
       const a=sections[max(0,i-1)], b=sections[min(sections.length-1,i+1)];
@@ -4187,8 +4209,70 @@ globalThis.makeActors = function () {
     for(const p of faces) put(p);
   }
 
+  // Cross sections of a low canvas shoe, from the heel counter to the toe.
+  // Each station has a half-width, insole height, upper height and offset
+  // towards the instep. Positive Z always points towards the toes.
+  const last=[
+    [-.064,.014,-.055,.043,0],[-.057,.033,-.061,.056,0],
+    [-.041,.043,-.063,.063,0],[-.012,.045,-.063,.061,0],
+    [.023,.044,-.061,.056,.001],[.053,.042,-.057,.045,.002],
+    [.086,.046,-.06,.029,.003],[.114,.052,-.063,.012,.003],
+    [.139,.053,-.063,.004,.004],[.164,.049,-.061,.001,.006],
+    [.181,.043,-.057,-.004,.009],[.194,.031,-.052,-.011,.012],
+    [.201,.012,-.047,-.019,.014]
+  ];
+  function shoe(s,ankle,angle,toeOut) {
+    const c=cos(angle),d=sin(angle);
+    // Find the contact point on the rotated shoe. Heel, toe and instep
+    // exchange the load as the foot rolls under the body.
+    let floor=0;
+    for(const [z,,base,top] of last) floor=min(floor,(c>0?base:top)*c-z*d);
+    ankle[1]+=.002-floor;
+    const curved=bodyPath && bodyPath.length>1;
+    const origin=curved?onPath(ankle):ankle;
+    let yaw=s*toeOut;
+    if(curved) {
+      // Take one tangent at the ankle. Sampling each vertex separately
+      // would bend or squash the entire shoe around a tunnel corner.
+      const a=onPath([0,0,ankle[2]-.105]),b=onPath([0,0,ankle[2]+.105]);
+      yaw+=Math.atan2(b[0]-a[0],b[2]-a[2]);
+    }
+    const u=cos(yaw),v=sin(yaw);
+    const point=(x,y,z,tex)=>{
+      const f=z*c+y*d;
+      return [origin[0]+x*u+f*v,origin[1]+y*c-z*d,origin[2]+f*u-x*v,tex,(z+.064)/.265];
+    };
+    let prev;
+    for(const [i,[z,w,b,h,shift]] of last.entries()) {
+      const at=(a,y)=>point(a*w-shift*s,y,z,a);
+      const lip=b+min(.018,(h-b)*.42);
+      const ring=[at(-.92,b+.002),at(0,b),at(.92,b+.002),
+        at(1,b+.006),at(1,lip),at(.926,lip+.002),
+        at(.79,lip+.68*(h-lip)),at(.43,lip+.92*(h-lip)),at(0,h),
+        at(-.43,lip+.92*(h-lip)),at(-.79,lip+.68*(h-lip)),
+        at(-.926,lip+.002),at(-1,lip),at(-1,b+.006)];
+      const cap=at(0,(h+b)*.5);
+      for(let j=0;j<ring.length;j++) {
+        const k=(j+1)%ring.length;
+        if(prev) {
+          const mat=j<=2 || j===13?8.25:j<5 || j>10?8.35:8.15;
+          sheet(prev[j],prev[k],ring[k],ring[j],mat,1);
+        }
+        if(!i) facet(cap,ring[k],ring[j],8.15,.85);
+        if(i===last.length-1) facet(cap,ring[j],ring[k],8.35,.96);
+      }
+      prev=ring;
+    }
+    // Crossed laces lie on the sloping tongue.
+    for(let i=0;i<4;i++) for(const side of [-1,1]) {
+      const a=.038+i*.018, b=a+.014;
+      const lace=(x,z)=>point(x,.072-.51*z,z,x/.045);
+      const w=.021*side;
+      sheet(lace(-w,a),lace(-w,a+.004),lace(w,b+.004),lace(w,b),8.35,.84);
+    }
+  }
   function legs(phase,motion,enemy,path,local=false,stand=0,forward=1,side=0) {
-    bodyPath=path;
+    bodyPath=enemy?path:bodyCurve(path);
     const cloth=enemy?4:7;
     const pelvis=(enemy?.155:.181)+.014*motion*sin(phase*2);
     const sway=.013*sin(phase)*motion;
@@ -4235,20 +4319,23 @@ globalThis.makeActors = function () {
       let knee=enemy?[s*(.196+.31*extend),.063+.049*lift,-.742+extend*.91]:
         [s*(.133+.121*advance+.019*lift),.067+.053*lift,-.809+.81*extend];
       let ankle=[s*(.147+.18*extend),(enemy?.077:.056)+.114*lift,knee[2]-.367+lift*.044];
-      const roll=Math.PI*smooth((stand-(s<0?.16:.055))/.58);
-      if(stand) {
+      if(!enemy) {
         const step=walk(phase,s);
         // Bring one foot underneath the hips first, then push off the
         // trailing knee. In reverse this puts the knee down before the toes.
         const plant=smooth((stand-(s<0?.12:.015))/(s<0?.75:.61));
         const stride=step.travel*motion;
-        const foot=[s*.106+side*stride*.58,.058,
+        const foot=[s*.106+side*stride*.58,0,
           -.12+stride*forward+s*.055*(1-motion)];
         ankle=lerp(ankle,foot,plant);
         // The crawl and walk use opposite support phases. Set both toes
         // down during the weight transfer so neither gait lifts both feet.
-        ankle[1]=.056+.002*plant+.205*sin(roll)+.114*lift*(1-smooth(stand/.29))
-          +.089*step.lift*motion*smooth((stand-.71)/.29);
+        const trail=1-smooth((stand-(s<0?.16:.055))/.58);
+        const curl=lift*(1-smooth(stand/.29));
+        const swing=step.lift*motion*smooth((stand-.71)/.29);
+        ankle[1]=.044*curl+.066*swing;
+        const angle=(Math.PI-.29-.11*advance-.23*curl)*trail+.23*swing;
+        shoe(s,ankle,angle,.1-.23*trail-.08*curl);
         const bend=joint(hip,ankle,[s*(.71-.62*stand),-.24,1],.446,.431);
         bend[1]=max(.068,bend[1]);
         knee=lerp(knee,bend,smooth((stand-.05)/.49));
@@ -4261,17 +4348,15 @@ globalThis.makeActors = function () {
       tube([calf(-.119,.022),calf(0,.061),calf(.127,.055,.057,.78),calf(.22,.064),
         calf(.42,.065),calf(.63,.054),calf(.73,.042,.05,.69),calf(.765,.052),calf(.87,.041),
         calf(.91,.047),calf(.947,.041,.041,.74)],cloth,14);
-      const foot=(z,y,w,h,tone)=>[ankle[0]+s*(.007-z*.21),ankle[1]+y+z*sin(roll),
-        ankle[2]+z*cos(roll),w,h,tone];
-      tube([foot(.067,0,.042,.042),foot(-.026,.006,.042,.052),
-        foot(-.087,.012,.047,.061),foot(-.144,-.005,.049,.043),
-        foot(-.209,-.017,.058,.035),foot(-.226,-.017,.039,.024),
-        foot(-.23,-.017,.005,.008)],enemy?4:8,14);
-      if(!enemy) {
-        tube([foot(.031,.01,.042,.044),foot(.018,.012,.046,.048),
-          foot(.009,.013,.046,.047)],7,14,1.58);
-        tube([foot(-.026,.041,.039,.023),foot(-.088,.062,.047,.021),
-          foot(-.15,.043,.051,.011),foot(-.205,.023,.056,.009),foot(-.224,.013,.042,.006)],8,14,1.64);
+      if(enemy) {
+        const foot=(z,y,w,h)=>[ankle[0]+s*(.007-z*.21),ankle[1]+y,ankle[2]+z,w,h];
+        tube([foot(.067,0,.042,.042),foot(-.026,.006,.042,.052),
+          foot(-.087,.012,.047,.061),foot(-.144,-.005,.049,.043),
+          foot(-.209,-.017,.058,.035),foot(-.226,-.017,.039,.024),
+          foot(-.23,-.017,.005,.008)],4,14);
+      } else {
+        tube([calf(.915,.044,.043,.82),calf(.948,.045,.043),calf(.957,.044,.041,.72),
+          calf(.964,.04,.039),calf(.97,.034,.034,.53),calf(1,.031,.03,.69)],7,14);
       }
     }
     bodyPath=null;
@@ -4958,6 +5043,26 @@ globalThis.makeRenderer = function (gl, m) {
           if(mat.x>8.5) {
             dye=mat.x<9.5?vec3(.36,.51,.51):mat.x<10.5?vec3(.74,.313,.166):vec3(.67,.54,.28);
             col=dye*(fold+thread+n*.62-.23*seam);
+          } else if(mat.x>8.1) {
+            // The tread turns with the sole even while the wearer crawls.
+            float x=abs(uv.x),t=uv.y;
+            float scuff=.021*sin(91.*uv.x+27.*sin(19.*t))+.085*n;
+            if(mat.x<8.2) {
+              float toe=smoothstep(.71,.727,t+.036*x);
+              float heel=1.-smoothstep(.19,.205,t+.055*x);
+              float stitch=1.-smoothstep(.003,.011,abs(t+.036*x-.696));
+              col=mix(vec3(.172,.15,.13),vec3(.284,.249,.207),toe);
+              col*=1.-.33*heel+.24*stitch+.6*thread;
+            } else if(mat.x<8.3) {
+              float band=fract(18.*t+.43*x);
+              float groove=smoothstep(.13,.21,band)*(1.-smoothstep(.83,.94,band));
+              float arch=1.-smoothstep(.05,.13,abs(t-.37));
+              float block=groove*(1.-smoothstep(.77,.85,x));
+              col=vec3(.253,.214,.174)*(.67+.53*block-.24*arch+.16*x);
+            } else {
+              col=vec3(.412,.352,.273)*(.86+.14*sin(t*4.8));
+            }
+            col+=scuff;
           } else if(mat.x>7.5 && normal.y<-.32) col=vec3(.41,.354,.31);
         }
         if(abs(mat.x-2.)<.1) col=vec3(1.,.693,.559);
@@ -6444,14 +6549,28 @@ globalThis.makeMouseLook=function(view,playing,look,pause,joining) {
     const swaying=reduced?0:Math.sin(phase)*motion;
     const sway=(.013+.009*rush)*swaying;
     const breath=reduced?0:Math.sin(time*1.35);
-    let lean=(.197-.112*stand)*glance;
-    while(lean>.005 && !world.free(x+lean*Math.cos(yaw),z+lean*Math.sin(yaw),.138)) lean*=.75;
+    // Turn around the base of the neck. Slide behind the shoulder in the
+    // second half of the turn, keeping the eye inside the passage.
+    const lean=(.222-.095*stand)*glance;
+    const back=(.143+.052*stand)*ease(glance);
+    const ox=lean*Math.cos(yaw)-back*Math.sin(yaw);
+    const oz=lean*Math.sin(yaw)+back*Math.cos(yaw);
+    let roomForHead=1;
+    if(glance>.001 && !world.free(x+ox,z+oz,.134)) {
+      let lo=0,hi=1;
+      for(let i=0;i<7;i++) {
+        const k=(lo+hi)*.5;
+        if(world.free(x+ox*k,z+oz*k,.134)) lo=k;
+        else hi=k;
+      }
+      roomForHead=lo;
+    }
     const cam={
-      x:x+(sway+lean)*Math.cos(yaw)-.055*intro, z:z+(sway+lean)*Math.sin(yaw)+.08*intro,
-      y:.31+roomMix*.013+1.235*stand+.004*breath+(.158-.139*stand)*glance+
+      x:x+sway*Math.cos(yaw)+ox*roomForHead-.055*intro, z:z+sway*Math.sin(yaw)+oz*roomForHead+.08*intro,
+      y:.31+roomMix*.013+1.235*stand+.004*breath+(.117-.098*stand)*glance+
         (reduced?0:(.012+.009*rush)*motion*Math.sin(2*phase)),
-      yaw:yaw+intro*(.044+.005*breath)+2.88*glance, pitch:pitch-.087-.074*stand+.11*intro-.059*glance,
-      roll:swaying*(.011+.014*rush)+intro*.021-.078*glance,
+      yaw:yaw+intro*(.044+.005*breath)+2.88*glance, pitch:pitch-.087-.074*stand+.11*intro+.047*glance,
+      roll:swaying*(.011+.014*rush)+intro*.021-.047*glance,
       shift:(innerWidth>innerHeight?.33:0)*intro,
       focal:1.33+intro*.17,
       bodyX:x,bodyZ:z,heading:yaw,glance,forwardMotion,sideMotion,spine:world.spine,grip,gripSide,id:myId,
@@ -6479,7 +6598,10 @@ globalThis.makeMouseLook=function(view,playing,look,pause,joining) {
       cam.pitch+=(.12+.056*motion)*(1-stand)*tuck;
       cam.focal-=.052*tuck;
     }
-    cam.pitch=Math.max(-1.45,cam.pitch);
+    // A turned head can dip toward the hip, but cannot look straight
+    // down through its own collar, especially when pinned against a wall.
+    const dip=.58+.27*roomForHead+.23*stand;
+    cam.pitch=Math.max(-1.45+(1.45-dip)*ease(glance),cam.pitch);
     if(work) {
       // Only move the view and arm rig. Keep the actual player in the same grid square.
       const k=work.align,angle=work.yaw-cam.yaw;
