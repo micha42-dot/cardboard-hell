@@ -192,7 +192,7 @@ kbd:last-of-type, .controls svg { margin-right: .4em }
       </div>
     </div>
     <div class="controls">
-      <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Crawl</span>
+      <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Move</span>
       <span><kbd>Shift</kbd> Scramble</span>
       <span><svg viewBox="0 0 24 28"><rect x="4" y="1.5" width="16" height="25" rx="8"/><path d="M12 7v4"/></svg> Mouselook</span>
       <span><kbd>Q</kbd> Look back</span>
@@ -442,7 +442,23 @@ globalThis.CardboardMaze = (() => {
     }
     return last.tiles[(x-last.x0) + (z-last.z0)*16];
   }
-  return {cell,reset,get seed(){return worldSeed},room:(x,z)=>cell(x,z)===2?last.room:null};
+  const room=(x,z)=>cell(x,z)===2?last.room:null;
+  // Distance to the nearest actual mouth, including the two jambs. The
+  // same position always gives the same posture, even when backing out.
+  function stance(x,z) {
+    const r=room(Math.round(x),Math.round(z));
+    if(!r) return 0;
+    const u=x-r.x,v=z-r.z;
+    const a=Math.max(0,Math.abs(u)-.5),b=Math.max(0,Math.abs(v)-.5);
+    let d=Infinity;
+    if(r.exits&1) d=Math.min(d,Math.hypot(a,r.rz+.5+v));
+    if(r.exits&2) d=Math.min(d,Math.hypot(b,r.rx+.5-u));
+    if(r.exits&4) d=Math.min(d,Math.hypot(a,r.rz+.5-v));
+    if(r.exits&8) d=Math.min(d,Math.hypot(b,r.rx+.5+u));
+    const t=Math.max(0,Math.min(1,(d-.18)/1.16));
+    return t*t*(3-2*t);
+  }
+  return {cell,reset,stance,get seed(){return worldSeed},room};
 })();
 
 </script>
@@ -631,7 +647,7 @@ globalThis.CardboardAudio = (() => {
       if(once(4,age>2.86) && age<3.19) tap(.22*level,pan,.78);
     }
   }
-  function update(dt,motion,room,phase,stalker,others=[],scene,rush=0) {
+  function update(dt,motion,room,phase,stalker,others=[],scene,rush=0,stand=0) {
     if(!ctx || muted || paused || ctx.state!=='running') return;
     const now=ctx.currentTime;
     if(stalker?.caught) {
@@ -657,18 +673,18 @@ globalThis.CardboardAudio = (() => {
         nextEcho=now+48+Math.random()*72;
       }
     }
-    const hand=Math.floor((phase+.42)/Math.PI);
+    const hand=Math.floor((phase+.42*(1-stand))/Math.PI);
     if(lastHand!==undefined && hand!==lastHand && motion>.12)
-      tap((.51+.14*rush)*motion,hand%2?.2:-.2);
+      tap((.51+.14*rush+.085*stand)*motion,hand%2?.2:-.2,1-.31*stand);
     lastHand=hand;
-    if(motion>.48 && now>nextDrag) {
+    if(motion>.48 && stand<.33 && now>nextDrag) {
       play(pick(drags),.45,(.29+.08*rush)*motion,.93+.18*Math.random()+.09*rush,Math.sin(phase)*.12,3200);
       nextDrag=now+(1.6+Math.random()*2.9)/(1+1.35*rush);
     }
     for(const p of others) {
       const stroke=Math.floor(p.phase/Math.PI);
       if(peers.has(p.id) && peers.get(p.id)!==stroke && p.motion>.1)
-        tap(.36*p.level*p.motion,p.pan,.9);
+        tap(.36*p.level*p.motion,p.pan,.9-.22*(p.stand||0));
       peers.set(p.id,stroke);
     }
     if(!stalker?.level) lastClaw=lastCall=undefined;
@@ -1276,7 +1292,9 @@ globalThis.CardboardSets = (() => {
     // A mobile. All fish are looking towards the same empty point.
     for(let i=0;i<14;i++) {
       const a=i*2.4+random()*.2, x=cos(a)*(R-.85), z=sin(a)*(R-.85);
-      const y=1.25+random()*(R-1.42), angle=.23-a, scale=i===0?1.13:.46+.45*random();
+      const base=1.25+random()*(R-1.42), angle=.23-a, scale=i===0?1.13:.46+.45*random();
+      const y=Math.min(R+.62-.38*scale,Math.max(base,
+        Math.min(Math.abs(x),Math.abs(z))<.43+.66*scale?1.8+.23*scale:0));
       const point=(u,v,f)=>[x+cos(angle)*u*scale+sin(angle)*f,y+v*scale,z-sin(angle)*u*scale+cos(angle)*f];
       strip([x,y,z],[x,R+.65,z],.007,.22);
       cut(x,y,z,[[-.66,0],[-.47,.17],[-.22,.24],[-.06,.38],[.06,.21],[.377,.046],[.61,.24],[.57,0],[.65,-.21],[.39,-.06],[.16,-.16],[-.105,-.23],[-.46,-.14]].map(([u,v])=>[u*scale,v*scale]),.74+i%3*.23,angle);
@@ -1331,7 +1349,9 @@ globalThis.CardboardSets = (() => {
       const a=i*Math.PI/6, distance=R-.6-random()*.54;
       const x=sin(a)*distance,z=cos(a)*distance;
       const angle=Math.PI+a+(random()-.5)*.63;
-      const w=.57+random()*.67, h=1.17+random()*(R-1);
+      const w=.57+random()*.67, base=1.17+random()*(R-1);
+      const h=Math.min(R+.62-.55*w,Math.max(base,
+        Math.min(Math.abs(x),Math.abs(z))<.42+.41*w?1.8+.57*w:0));
       const p=(u,v,d)=>[x+cos(angle)*u*w+sin(angle)*d,h+v*w,z-sin(angle)*u*w+cos(angle)*d];
       cut(x,h,z,[[-.41,.2],[-.29,.5],[.09,.55],[.34,.4],[.382,.074],[.23,-.33],[.028,-.57],[-.22,-.38]]
         .map(([u,v])=>[u*w,v*w]),1.22+random()*.36,angle);
@@ -1659,15 +1679,15 @@ globalThis.CardboardSets = (() => {
     },true);
     const y=kit.R+.432;
     const lamp=stage(kit,0,0,0);
-    lamp.rod([0,y,0],[0,1.69,0],.022,.32);
+    lamp.rod([0,y,0],[0,2.1,0],.022,.32);
     for(let i=0;i<12;i++) {
       const a=i*PI/6;
       const fold=stage(kit,.193*sin(a),.193*cos(a),a);
-      fold.cut(0,1.42,0,[[-.058,0],[.058,0],[.056,.204],[0,.285],[-.056,.204]],i%2?.84:1.55);
-      fold.rod([0,1.702,0],[0,1.733,-.193],.012,.45);
+      fold.cut(0,1.83,0,[[-.058,0],[.058,0],[.056,.204],[0,.285],[-.056,.204]],i%2?.84:1.55);
+      fold.rod([0,2.112,0],[0,2.143,-.193],.012,.45);
     }
-    lamp.rod([.158,1.464,0],[.159,.906,0],.007,.33);
-    lamp.oval(.158,.889,0,.022,.042,1.24);
+    lamp.rod([.158,1.874,0],[.159,1.799,0],.007,.33);
+    lamp.oval(.158,1.789,0,.022,.042,1.24);
     for(let i=0;i<22;i++){
       const a=i*2.39996,r=.132+.054*i;
       kit.box(sin(a)*r,y,.74*cos(a)*r,.059,.034,.168,.32,a);
@@ -1754,10 +1774,10 @@ globalThis.CardboardSets = (() => {
     if(!bounds) {
       bounds=[];
       function box(x,y,z,w,h,d,t,a=0) {
-        if(y<.6) bounds.push([x,z,w/2,d/2,cos(a),sin(a)]);
+        if(y<1.69) bounds.push([x,z,w/2,d/2,cos(a),sin(a)]);
       }
       function cut(x,y,z,p,t,a=0,d=.025) {
-        const low=p.filter(([u,v])=>v+y<.61).map(([u])=>u);
+        const low=p.filter(([u,v])=>v+y<1.69).map(([u])=>u);
         if(!low.length) return;
         const min=Math.min(...low),max=Math.max(...low),u=(min+max)/2;
         box(x+u*cos(a),0,z-u*sin(a),max-min,.6,d,t,a);
@@ -2500,6 +2520,7 @@ globalThis.makeWorld = function (m) {
     const cracks=[1,-1].map(s=>Array.from({length:n+1},(_,i)=>{
       const d=i*step;
       const rough=()=>i?(rnd()-.5)*(wide?.046:.009):0;
+      if(!wide) return [.337+.12*d*s+rough()+.004*Math.sin(i*.94)];
       return [.323+d*(s>0?.71:.96)+rough()+.09*d*Math.sin(i*.72),
               .323-d*(s>0?.94:.54)+rough()+.12*d*Math.sin(i*.57)];
     }));
@@ -2519,6 +2540,28 @@ globalThis.makeWorld = function (m) {
           const p=cracks[side][k],q=cracks[side][k+1];
           const line=j=>v=>v[1]-p[j]-(q[j]-p[j])*(distance(v)/step-k);
           const [top,lower]=splitFace(strip,line(0));
+          // A single hooked tab below a narrow entry slit. Only the upper
+          // lip folds away from the fingers, the rest comes out in one piece.
+          if(!wide) {
+            // Subdivide across the pinch so the outer corners can stay
+            // attached even when the centre has buckled towards the hand.
+            let flap=lower;
+            for(let row=0;row<7 && flap.length;row++) {
+              const [band,next]=splitFace(flap,v=>.275+.0125*row-v[1]);
+              triangulate(band,parts[0]);
+              flap=next;
+            }
+            triangulate(flap,parts[0]);
+            for(let i=0;i<lower.length;i++) {
+              const p=lower[i],q=lower[(i+1)%lower.length];
+              if(Math.abs(line(0)(p))>1e-7 || Math.abs(line(0)(q))>1e-7) continue;
+              const tooth=(v,u,d)=>[v[0]-a*.0015,v[1]+d,v[2]-b*.0015,u,.06+d*9,m.flutes,1.52,...v.slice(7)];
+              triangulate([tooth(p,0,-.002),tooth(q,.034,-.002),
+                tooth(mix(p,q,.6),.02,.001+.004*rnd())],parts[0]);
+            }
+            triangulate(top,parts[1]);
+            continue;
+          }
           const [tab,bottom]=splitFace(lower,line(1));
           triangulate(tab,parts[side*2]);
           triangulate(top,parts[3]);
@@ -2534,18 +2577,61 @@ globalThis.makeWorld = function (m) {
     }
     const moving=rest.slice();
     const smooth=u=>{u=Math.min(1,Math.max(0,u));return u*u*(3-2*u)};
+    if(!wide) {
+      // Use the actual pad positions in world space. Keep the outer fibres
+      // attached until the pull reaches them, then pivot about the pinch.
+      const tabEnd=parts[0].length;
+      return (t,pinch)=>{
+        const {insert,close,release,drop}=w.grab;
+        const pull=w.pull;
+        const pivot=pinch||[x-a*.05-b*.01,.30,z-b*.05+a*.01];
+        const rotate=.23*close+.57*pull+1.93*drop;
+        const c=Math.cos(rotate),s=Math.sin(rotate);
+        for(let i=0;i<rest.length;i+=11) {
+          const u=a*(rest[i+2]-z)-b*(rest[i]-x),h=rest[i+1];
+          const r=Math.hypot(u,h-.331);
+          const dent=.049*Math.max(0,1-(r/.13)**2)**2;
+          const back=i>=tabEnd;
+          // Start the slit where the two fingers enter, spreading towards
+          // the sides under the load of the first pull.
+          const fold=back?smooth((t-.12*smooth((Math.abs(u-.006)-.015)/.05))/.145):insert;
+          const y=back?(h-.386)*(Math.cos(fold*2.7)-1):-.008*insert;
+          const push=back?dent*(1-fold)+(.386-h)*Math.sin(fold*2.7):
+            dent*(1-.83*close)-.013*insert;
+          const px=rest[i]+a*push,py=h+y,pz=rest[i+2]+b*push;
+          let grip=0;
+          if(!back) {
+            const du=u-.01,dv=h-.30;
+            const edge=smooth((Math.hypot(du,dv)-.013)/.062);
+            grip=smooth((t-.112)/.106)*(1-edge*(1-smooth((pull-.04)/.5)));
+            // Curl the left corner toward the camera. Leave a small crease
+            // at the pinch point even after the flap breaks completely free.
+            const across=c*du-s*dv;
+            const lift=s*du+c*dv;
+            const depth=.012*Math.sin(du*48)*close+.36*du*pull-.044*drop;
+            moving[i]=px+grip*(pivot[0]-b*across+a*depth-px);
+            moving[i+1]=py+grip*(pivot[1]+lift-.46*drop-.014*release-py);
+            moving[i+2]=pz+grip*(pivot[2]+a*across+b*depth-pz);
+          } else {
+            moving[i]=px; moving[i+1]=py; moving[i+2]=pz;
+          }
+          moving[i+6]=rest[i+6]*(back?1-.48*fold:1+.16*grip);
+        }
+        return moving;
+      };
+    }
     return t=>{
       let i=0;
       for(let j=0;j<4;j++) {
         const stop=i+parts[j].length;
         const horizontal=j%2===0,sign=(j===0||j===3)?1:-1;
-        const lag=(wide?[.04,.22,.15,.37]:[.13,0,.048,.095])[j];
-        const bend=smooth((t-lag)/(wide?.39:.18));
-        const flick=smooth((t-lag-(wide?.27:.1))/(wide?.28:.18));
-        const drop=smooth((t-lag-(wide?.44:.19))/(wide?.29:.21));
+        const lag=[.04,.22,.15,.37][j];
+        const bend=smooth((t-lag)/.39);
+        const flick=smooth((t-lag-.27)/.28);
+        const drop=smooth((t-lag-.44)/.29);
         const held=j===0;
         const angle=(held?.83:2.06)*bend+.34*flick;
-        const radius=wide?[.382,.33,.394,.326][j]:[.06,.049,.062,.054][j];
+        const radius=[.382,.33,.394,.326][j];
         const hinged=j===2||j===3;
         for(;i<stop;i+=11) {
           const u=a*(rest[i+2]-z)-b*(rest[i]-x),v=rest[i+1]-.323;
@@ -2555,10 +2641,9 @@ globalThis.makeWorld = function (m) {
           const bow=Math.sin(theta)*d;
           // A piece held in the right hand breaks loose, follows the wrist
           // and drops. Other tabs fold backwards into the hollow wall.
-          const depth=held?Math.min(.135,bow*(wide?.44:1.55))+.07*drop:
-            (wide?.087:0)*Math.sin(Math.PI*bend)-bow*.85;
-          const pressure=(wide?.042:-.046)*(1-bend)*Math.max(0,1-Math.hypot(wide?Math.abs(u)-.06:u,v)/.13);
-          const offset=(horizontal?travel:0)+(held?(wide?.075:.042)*flick:0);
+          const depth=held?Math.min(.135,bow*.44)+.07*drop:.087*Math.sin(Math.PI*bend)-bow*.85;
+          const pressure=.042*(1-bend)*Math.max(0,1-Math.hypot(Math.abs(u)-.06,v)/.13);
+          const offset=(horizontal?travel:0)+(held?.075*flick:0);
           const y=(horizontal?0:travel)-(held?.105:0)*bend-(hinged?0:.91*drop);
           moving[i]=rest[i]-b*offset-a*(depth+pressure);
           moving[i+1]=rest[i+1]+y;
@@ -3136,9 +3221,10 @@ globalThis.makeWorld = function (m) {
     return path;
   }
   function aim(x,z,yaw,pitch) {
+    const eye=.284+1.26*CardboardMaze.stance(x,z);
     const vx=Math.sin(yaw)*Math.cos(pitch), vz=-Math.cos(yaw)*Math.cos(pitch), vy=Math.sin(pitch);
     for(let d=.01; d<2.6; d+=.01) {
-      const a=x+d*vx,b=z+d*vz,y=.284+d*vy;
+      const a=x+d*vx,b=z+d*vz,y=eye+d*vy;
       const ix=Math.round(a),iz=Math.round(b);
       let dx=0,dz=0;
       if(cell(ix,iz)) {
@@ -3160,7 +3246,7 @@ globalThis.makeWorld = function (m) {
       mesh=[];
       const {at}=panel(ix-dx*.5,iz-dz*.5,dx,dz);
       for(const s of [-1,1]) {
-        const p=(u,v)=>at(s*(u-v),.4+u+v,(r?.123:.086)+s*.002);
+        const p=(u,v)=>at(s*(u-v),(r?1.32:.4)+u+v,(r?.123:.086)+s*.002);
         quad(p(.17,.008),p(.17,-.005),p(-.17,-.009),p(-.17,.003),m.plain,2.4);
       }
       marks.set(key,{data:new Float32Array(mesh),x:ix-dx*.5,z:iz-dz*.5});
@@ -3670,7 +3756,7 @@ globalThis.makeMonsters=function({tube,oval,pose,legs,gait,joint,section,facet})
 globalThis.makeActors = function () {
   const {sin,cos,hypot,max,min}=Math;
   const data=new Float32Array(11*170000), shadows=new Float32Array(24);
-  let end,frame,bodyPath;
+  let end,frame,bodyPath,pinch;
   const unit=([a,b,c])=>{const d=hypot(a,b,c)||1;return [a/d,b/d,c/d]};
   const cross=([x,y,z],[a,b,c])=>[y*c-z*b,z*a-x*c,x*b-y*a];
   const delta=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]];
@@ -3750,11 +3836,30 @@ globalThis.makeActors = function () {
     return {travel:.1944-.81*t+.81*u*u*(3-2*u),lift:sin(Math.PI*u)**2};
   }
 
+  // A 1.24 m walking cycle. The supporting shoe stays planted while the
+  // other swings through. The opposite arm comes forward with each step.
+  function walk(phase,s) {
+    const t=(phase/(2*Math.PI)+(s===1?.5:0))%1;
+    const swing=max(0,(t-.52)/.48);
+    return {travel:.3224-1.24*t+1.24*smooth(swing),lift:sin(Math.PI*swing)**2};
+  }
+  function risingArm(s,phase,motion,stand,rush=0) {
+    const swing=cos(phase)*s*motion;
+    const h=.173+1.2*stand+.011*motion*sin(phase*2);
+    const shoulder=[s*.174,h,-.108+.028*swing];
+    const z=-.026+(.2+.086*rush)*swing+.142*rush+.22*(1-stand);
+    // The palms leave the floor once the shoulder reaches arm's length.
+    const drop=Math.sqrt(max(.035,.57**2-(z-shoulder[2])**2));
+    const wrist=[s*(.237+.022*rush),max(.038,h-drop+.018+.06*rush),z];
+    return {shoulder,wrist,swing};
+  }
+
   function arm(s,cam,repair) {
     const step=gait(cam.phase,s);
     const lift=step.lift*cam.motion;
     const travel=step.travel*cam.motion;
-    const tucked=cam.tuck||0;
+    const stand=cam.stand||0;
+    const tucked=(cam.tuck||0)*(1-stand);
     const stride=.357+travel*cam.forwardMotion+(1-cam.motion)*(.045+s*.061-tucked*(.125+.027*s));
     const space=cam.clearance[s<0?0:1];
     const brace=max(0,min(1,(stride+.20-space)/.29));
@@ -3773,7 +3878,7 @@ globalThis.makeActors = function () {
     rise-=low*(.047+.01*s+.051*lift);
     reach=max(.018,reach-low*.064);
     const w=cam.work;
-    let hook=0,point=0,weight=0;
+    let hook=0,point=0,weight=0,twist=0,grabbing=0;
     if(repair) {
       const {x,y,z,pressX,pressY,hold}=repair;
       weight=hold;
@@ -3799,25 +3904,51 @@ globalThis.makeActors = function () {
       const move=(a,b)=>a+(b-a)*weight;
       const thrust=smooth((age-.11)/.204);
       const recoil=sin(Math.PI*pull);
-      const release=smooth((age-contact-(wide?.59:.31))/.19);
-      // Plant the left palm first. The index punches through, then hooks
-      // the loose liner. On the second pass both wrists pull back and out.
+      // Keep the left hand braced until the right has torn the tab free.
       if(braceHand) {
         tilt=move(tilt,1.53+.053*strain);reach=move(reach,.359+.019*strain);
         spread=move(spread,.203+.008*strain);rise=move(rise,.197-.012*pull);turn=move(turn,.034);
+      } else if(!wide) {
+        const {insert,close,release}=w.grab;
+        grabbing=weight;
+        hook=weight*close*(1-release);
+        point=weight*(1-release);
+        // Sink the knuckles, scoop down and turn the palm inwards as the
+        // elbow leads the pull. Hold the scrap in view before letting go.
+        twist=weight*(.11+.18*insert+.72*pull-.55*release);
+        tilt=move(tilt,.40+.046*strain-.097*insert+.31*pull-.47*release);
+        turn=move(turn,.305-.12*insert+.23*pull-.18*release);
+        spread=move(spread,.082-.027*insert-.018*close+.105*pull+.026*release);
+        rise=move(rise,.278+.017*insert+.036*close-.117*pull-.068*release-.007*kick);
+        reach=move(reach,.148+.092*thrust+.074*strain+.028*insert-.062*close
+          -.125*pull-.012*kick+.043*release);
       } else {
-        point=wide?0:weight*(1-pull);
-        hook=weight*smooth((age-contact+(wide?.22:.012))/(wide?.22:.105))*(1-release);
-        tilt=move(tilt,(wide?.48:.45)+.32*pull+.092*strain-.07*kick);
-        spread=move(spread,(wide?.078+.198*pull+.017*recoil:.112+.04*pull)+.009*s*kick);
-        rise=move(rise,(wide?.269-s*.034:.262)-.105*pull-.041*s*recoil+.01*kick);
-        const pressure=wide?.033-.038*strain:-.054+.099*strain;
-        reach=move(reach,.15+(wide?.126:.134)*thrust+pressure*(1-pull)-.073*pull-.018*recoil-.027*kick);
-        turn=move(turn,wide?.052-.15*pull:.386-.27*pull);
+        hook=weight*smooth((age-contact+.22)/.22)*(1-smooth((age-contact-.59)/.19));
+        tilt=move(tilt,.48+.32*pull+.092*strain-.07*kick);
+        spread=move(spread,.078+.198*pull+.017*recoil+.009*s*kick);
+        rise=move(rise,.269-s*.034-.105*pull-.041*s*recoil+.01*kick);
+        reach=move(reach,.15+.126*thrust+(.033-.038*strain)*(1-pull)-.073*pull-.018*recoil-.027*kick);
+        turn=move(turn,.052-.15*pull);
       }
     }
-    const u=cos(tilt),v=sin(tilt);
+    const walkArm=stand?risingArm(s,cam.phase,cam.motion,stand,cam.rush):null;
+    if(walkArm) {
+      const {wrist,swing}=walkArm;
+      const free=smooth((stand-.12)/.37);
+      spread+=(s*wrist[0]-spread)*free;
+      rise+=(wrist[1]-rise)*free;
+      reach+=(wrist[2]-reach)*free;
+      // The fingertips clear the floor before the palms turn in.
+      const hang=smooth((stand-.43)/.4);
+      tilt+=(-1.32+.25*swing-tilt)*hang;
+      twist=-1.24*hang;
+      turn*=1-hang;
+      weight=free;
+      hook=hang*(.28+.28*(cam.rush||0));
+    }
+    const u=cos(tilt),v=sin(tilt),c=cos(twist),d=sin(twist);
     const hand=(x,y,z,w,h=w,tone=1)=>{
+      if(twist) {const r=x*c-y*d;y=x*d+y*c;x=r}
       const f=z*u-y*v;
       return [s*(spread+cos(turn)*x-f*sin(turn)),rise+y*u+z*v,reach+f*cos(turn)+x*sin(turn),w,h,tone];
     };
@@ -3825,11 +3956,16 @@ globalThis.makeActors = function () {
     // Let the shoulder blade slide forward with the reach. The upper arm
     // stays behind the eye even at the long end of a hurried stride.
     const shoulder=[s*(.155+.006*lift),.173+.011*cam.motion*sin(cam.phase)*s,-.109+.19*travel-.035*low];
-    const elbow=joint(shoulder,wrist,[s*.82,-1,-.38],.304,.285);
+    if(walkArm) {
+      shoulder[0]+=(walkArm.shoulder[0]-shoulder[0])*stand;
+      shoulder[1]=walkArm.shoulder[1];
+      shoulder[2]+=(walkArm.shoulder[2]-shoulder[2])*stand;
+    }
+    const elbow=joint(shoulder,wrist,[s*(.82-.55*stand),stand-1,-.38-.62*stand],.304,.285);
     elbow[1]=max(.059,elbow[1]);
     elbow[0]=s*min(.303+.025*weight,Math.abs(elbow[0]));
     const i=s<0?0:3;
-    shadows.set(frame(hand(0,0,.082)),i);
+    if(stand<.5) shadows.set(frame(hand(0,0,.082)),i);
     shadows.set(frame(lerp(elbow,wrist,.62)),9+i);
     // Fitted upper arm, folds around the elbow and a ribbed, worn cuff.
     const upper=(...p)=>section(shoulder,elbow,...p);
@@ -3848,12 +3984,12 @@ globalThis.makeActors = function () {
     if(s<0) {
       for(const z of [.89,.917]) tube([fore(z,.031,.024),fore(z+.01,.0307,.0238)],3,32);
     }
-    palm(hand,s,lift*(1-weight),cam.time,fore,brace,step.travel,hook,point);
+    palm(hand,s,lift*(1-weight),cam.time,fore,brace,step.travel,hook,point,grabbing);
   }
 
   // The thumb branches from the radial edge of the palm. All five fingers
   // share their first row of vertices with the hand, including the webbing.
-  function palm(hand,s,lift,time,fore,brace,travel,hook,pointing) {
+  function palm(hand,s,lift,time,fore,brace,travel,hook,pointing,grabbing) {
     const faces=[], verts=[];
     function vertex(position,u,v,tone) {
       const p=[...frame(position),u,v,.25,tone,0,0,0];
@@ -3971,8 +4107,8 @@ globalThis.makeActors = function () {
       const d=[.081,.089,.083,.066,.079][finger];
       const radius=[.009,.0093,.00865,.00755,.01145][finger];
       const curl=lift*(1-brace*.84)*(1-travel*(1.9-.33*finger));
-      const grasp=big?.34*hook:hook+pointing*(finger===0?0:.91)*(1-hook);
-      const spread=[-.018,-.003,.01,.024,0][finger]*(1+.12*brace-.68*curl+.047*s);
+      const grasp=big?.34*hook:hook+pointing*[0,.055,.78,.97][finger]*(1-hook);
+      const spread=[-.018,-.003,.01,.024,0][finger]*(1+.12*brace-.68*curl+.047*s-.6*pointing);
       const root=(finger+.5)/4, base=root*.079-.039;
       const start=.096-.014*(2*root-1)**2-.004*(2*root-1);
       // Integrate the rotations of the phalanges rather than stretching
@@ -4018,8 +4154,13 @@ globalThis.makeActors = function () {
             z=sections[2+j][0]*b**3+3*b*b*q*(.021+.042*a)
               +3*b*q*q*(.042+.025*a)+q**3*endZ+advance*(.87+.066*tip);
             yy=-.004-.003*q+.55*(y+.0025*q)-drop;
+            // Oppose the thumb across the palm to meet the curled index.
+            const oppose=hook*grabbing*smooth(t);
+            x+=.054*oppose;
+            yy-=.017*oppose;
+            z-=.002*oppose;
             thick+=.0025*b*cos(theta);
-            twist=.57*q;
+            twist=.57*q+.71*oppose;
           }
           for(let side=0;side<=1;side++) {
             const sign=1-2*side;
@@ -4032,6 +4173,10 @@ globalThis.makeActors = function () {
         }
         bridge(previous,row);
         previous=row;
+        if(grabbing && t===.947 && (finger===0 || big)) {
+          const pad=lerp(row[0][4],row[1][4],.5).slice(0,3);
+          pinch=big?lerp(pinch,pad,.5):pad;
+        }
       }
       for(let j=0;j<8;j++) face(previous[0][j],previous[0][j+1],previous[1][j+1],previous[1][j]);
     }
@@ -4042,15 +4187,21 @@ globalThis.makeActors = function () {
     for(const p of faces) put(p);
   }
 
-  function legs(phase,motion,enemy,path,local=false) {
+  function legs(phase,motion,enemy,path,local=false,stand=0,forward=1,side=0) {
     bodyPath=path;
     const cloth=enemy?4:7;
     const pelvis=(enemy?.155:.181)+.014*motion*sin(phase*2);
     const sway=.013*sin(phase)*motion;
+    // Pivot the spine around the shoulders. The hips stay back during the
+    // crouch, then move over the feet as the knees straighten.
+    const angle=stand*Math.PI*.5,c=cos(angle),d=sin(angle);
+    const spine=([x,y,z,...rest])=>[x,.16+1.2*stand+c*(y-.16)+d*(z+.108),
+      -.108+c*(z+.108)-d*(y-.16),...rest];
+    const trunk=(rings,...args)=>tube(stand?rings.map(spine):rings,...args);
     if(!enemy) {
-      tube([[sway,pelvis,-.645,.081,.052],[sway,pelvis,-.602,.134,.083],
+      trunk([[sway,pelvis,-.645,.081,.052],[sway,pelvis,-.602,.134,.083],
         [sway,pelvis,-.542,.153,.096],[sway,pelvis,-.457,.138,.085]],7,22);
-      tube([[sway,pelvis,-.469,.133,.085],[sway,pelvis,-.464,.149,.093],
+      trunk([[sway,pelvis,-.469,.133,.085],[sway,pelvis,-.464,.149,.093],
         [sway,pelvis,-.44,.15,.094],[sway,pelvis,-.436,.148,.092,.52],
         [sway,pelvis,-.422,.159,.099],[sway,pelvis,-.39,.152,.096],
         [sway,pelvis,-.372,.144,.091,.66],[sway,.172,-.35,.151,.093],
@@ -4062,12 +4213,12 @@ globalThis.makeActors = function () {
         // Join the deltoids to the torso with raglan seams and a rolled neckline.
         for(const s of [-1,1]) {
           const h=.163+.011*s*motion*sin(phase);
-          tube([[s*.134,h,-.195,.049,.052],[s*.14,h,-.151,.079,.086],
+          trunk([[s*.134,h,-.195,.049,.052],[s*.14,h,-.151,.079,.086],
             [s*.143,h,-.117,.085,.089],[s*.14,h,-.087,.078,.087,.85],
             [s*.137,h,-.069,.074,.077],[s*.135,h,-.05,.062,.069,.96],
             [s*.126,h,-.032,.048,.057],[s*.123,h,-.02,.013,.024,.72]],1,22);
         }
-        tube([[0,.164,-.094,.109,.075,.52],[0,.169,-.078,.117,.079,.78],
+        trunk([[0,.164,-.094,.109,.075,.52],[0,.169,-.078,.117,.079,.78],
           [0,.166,-.071,.115,.076,.67],[0,.166,-.057,.113,.074,.94],
           [0,.16,-.043,.101,.063],[0,.16,-.038,.098,.061,.65],
           [0,.156,-.042,.086,.055,.35]],1,32);
@@ -4076,14 +4227,33 @@ globalThis.makeActors = function () {
     for(const s of [-1,1]) {
       const step=gait(phase,-s);
       const extend=step.travel*motion+s*.081*(1-motion);
-      const hip=[s*.079+sway,pelvis,-.545];
+      const hip=spine([s*.079+sway,pelvis,-.545]);
       // Draw the recovering knee out to the side and roll the weight onto
       // the opposite one. Keep the instep down while its knee is planted.
       const advance=smooth((extend+.152)/.34);
       const lift=motion*step.lift;
-      const knee=enemy?[s*(.196+.31*extend),.063+.049*lift,-.742+extend*.91]:
+      let knee=enemy?[s*(.196+.31*extend),.063+.049*lift,-.742+extend*.91]:
         [s*(.133+.121*advance+.019*lift),.067+.053*lift,-.809+.81*extend];
-      const ankle=[s*(.147+.18*extend),(enemy?.077:.056)+.114*lift,knee[2]-.367+lift*.044];
+      let ankle=[s*(.147+.18*extend),(enemy?.077:.056)+.114*lift,knee[2]-.367+lift*.044];
+      const roll=Math.PI*smooth((stand-(s<0?.16:.055))/.58);
+      if(stand) {
+        const step=walk(phase,s);
+        // Bring one foot underneath the hips first, then push off the
+        // trailing knee. In reverse this puts the knee down before the toes.
+        const plant=smooth((stand-(s<0?.12:.015))/(s<0?.75:.61));
+        const stride=step.travel*motion;
+        const foot=[s*.106+side*stride*.58,.058,
+          -.12+stride*forward+s*.055*(1-motion)];
+        ankle=lerp(ankle,foot,plant);
+        // The crawl and walk use opposite support phases. Set both toes
+        // down during the weight transfer so neither gait lifts both feet.
+        ankle[1]=.056+.002*plant+.205*sin(roll)+.114*lift*(1-smooth(stand/.29))
+          +.089*step.lift*motion*smooth((stand-.71)/.29);
+        const bend=joint(hip,ankle,[s*(.71-.62*stand),-.24,1],.446,.431);
+        bend[1]=max(.068,bend[1]);
+        knee=lerp(knee,bend,smooth((stand-.05)/.49));
+        if(local && stand>=.5) shadows.set(frame(ankle),s<0?0:3);
+      }
       const thigh=(...p)=>section(hip,knee,...p);
       const calf=(...p)=>section(knee,ankle,...p);
       tube([thigh(-.22,.058),thigh(.08,.098),thigh(.3,.094),thigh(.52,.084),thigh(.7,.071),
@@ -4091,7 +4261,8 @@ globalThis.makeActors = function () {
       tube([calf(-.119,.022),calf(0,.061),calf(.127,.055,.057,.78),calf(.22,.064),
         calf(.42,.065),calf(.63,.054),calf(.73,.042,.05,.69),calf(.765,.052),calf(.87,.041),
         calf(.91,.047),calf(.947,.041,.041,.74)],cloth,14);
-      const foot=(z,y,w,h,tone)=>[ankle[0]+s*(.007-z*.21),ankle[1]+y,ankle[2]+z,w,h,tone];
+      const foot=(z,y,w,h,tone)=>[ankle[0]+s*(.007-z*.21),ankle[1]+y+z*sin(roll),
+        ankle[2]+z*cos(roll),w,h,tone];
       tube([foot(.067,0,.042,.042),foot(-.026,.006,.042,.052),
         foot(-.087,.012,.047,.061),foot(-.144,-.005,.049,.043),
         foot(-.209,-.017,.058,.035),foot(-.226,-.017,.039,.024),
@@ -4142,18 +4313,22 @@ globalThis.makeActors = function () {
   // Other crawlers wear different knits. Use a simpler silhouette at a
   // distance, keeping the knee and hand phases in sync with their wearer.
   function companion(p,cam) {
-    const f=p.phase, knit=8+p.id, y=.294+.012*p.motion*sin(2*f);
+    const stand=p.stand||0;
+    const f=p.phase, knit=8+p.id, y=.294+1.235*stand+.012*p.motion*sin(2*f);
     pose(p.x,p.z,p.heading);
     const from=end;
-    legs(f,p.motion,false,cam.spine?.(p.x,p.z,p.heading));
+    legs(f,p.motion,false,stand?null:cam.spine?.(p.x,p.z,p.heading),false,stand,p.forwardMotion,p.sideMotion);
     for(let i=from+5;i<end;i+=11) if(data[i]===1) data[i]=knit;
-    tube([[0,.154,-.27,.14,.1],[0,.21,-.16,.183,.1],
-      [0,.222,-.092,.182,.113],[0,.204,.004,.119,.084]],knit,14);
+    const shoulderY=.205+1.17*stand;
+    tube([[0,shoulderY-.051,-.27+.066*stand,.14,.1],[0,shoulderY+.005,-.16,.183,.1],
+      [0,shoulderY+.017,-.092,.182,.113],[0,shoulderY-.001,.004,.119,.084]],knit,14);
     for(const s of [-1,1]) {
       const {travel,lift}=gait(f,s);
-      const hand=[s*.198,.025+.101*lift*p.motion,.327+travel*p.motion];
-      const shoulder=[s*.151,.205,-.068];
-      const elbow=joint(shoulder,hand,[s,-.74,-.35],.33,.312);
+      const {wrist,swing}=risingArm(s,f,p.motion,stand);
+      const hand=lerp([s*.198,.025+.101*lift*p.motion,.327+travel*p.motion],
+        wrist,smooth((stand-.12)/.37));
+      const shoulder=[s*(.151+.023*stand),shoulderY,-.068-.04*stand];
+      const elbow=joint(shoulder,hand,[s*(1-.72*stand),-.74*(1-stand),-.35-.65*stand],.33,.312);
       elbow[1]=max(.059,elbow[1]);
       tube([section(shoulder,elbow,-.16,.059),section(shoulder,elbow,.24,.076),
         section(shoulder,elbow,.67,.063),section(shoulder,elbow,.76,.069),
@@ -4164,6 +4339,7 @@ globalThis.makeActors = function () {
         section(elbow,hand,.875,.033)],knit,14);
       const [x,h,z]=hand;
       const curl=lift*p.motion;
+      const handStart=end;
       tube([section(elbow,hand,.81,.032,.024),[...hand,.026,.021],
         [x,h,z+.031,.036,.022],[x,h,z+.072,.039,.017],
         [x,h-.002,z+.094,.034,.01]],0,14);
@@ -4176,6 +4352,17 @@ globalThis.makeActors = function () {
           [a+.39*(b-a),h-.004-.009*curl,z+.121,.009],
           [b,h-.014-.031*curl,tip-.017,.007],
           [b,h-.017-.042*curl,tip-.005,.006],[b,h-.017-.045*curl,tip,.002]],0,8);
+      }
+      if(stand>.43) {
+        const angle=(-1.32+.25*swing)*smooth((stand-.43)/.4);
+        const c=cos(angle),d=sin(angle),u=sin(p.heading),v=-cos(p.heading);
+        const origin=frame(hand);
+        for(let i=handStart;i<end;i+=11) for(const j of [i,i+7]) {
+          const dy=data[j+1]-(i===j?h:0);
+          const dz=u*(data[j]-(i===j?origin[0]:0))+v*(data[j+2]-(i===j?origin[2]:0));
+          const shift=(c-1)*dz-d*dy;
+          data[j]+=u*shift;data[j+1]+=(c-1)*dy+d*dz;data[j+2]+=v*shift;
+        }
       }
     }
     oval(0,y-.026,-.036,.114,.117,.126,knit,.78,16);
@@ -4254,12 +4441,12 @@ globalThis.makeActors = function () {
     const {wide,pull}=w,t=w.age-w.contact;
     for(let i=0;i<38;i++) {
       const noise=sin(i*41.51+1.5),side=noise<0?-1:1;
-      const delay=(wide?.54:.27)*i/38;
+      const delay=wide?.54*i/38:i<6?.016*i:.246+.29*(i-6)/32;
       const age=t-delay;
       if(age<0) continue;
-      const radius=.001+.0035*(1+cos(3.43*i));
+      const radius=.001+(wide?.0035:.0017)*(1+cos(3.43*i));
       const x=side*((wide?.054:.012)+(wide?.212:.044)*i/38);
-      const y=.32+(wide?.139:.038)*sin(i*17.82);
+      const y=(wide?.32:i<6?.336:.309)+(wide?.139:.029)*sin(i*17.82);
       const z=.38-.074*pull;
       const f=age*(.28+noise*.22);
       const h=y+age*(.07+.33*sin(i*4.6))-3.72*age*age;
@@ -4271,6 +4458,18 @@ globalThis.makeActors = function () {
       const tip=[u+.006*noise,h+radius*2.7*cos(angle),d+radius*2.7*sin(angle),.1,.37];
       facet(p,q,tip,12,1.43);
       facet(q,[u+radius,h-radius,d+.002,.17,.13],tip,12,1.06);
+    }
+    if(!wide && pinch && pull>.08 && pull<.69) {
+      // A few fibres bridge the widening gap, breaking one by one.
+      const {x,z,a,b}=w.pressure;
+      const u=a*(pinch[2]-z)-b*(pinch[0]-x),depth=.44+a*(pinch[0]-x)+b*(pinch[2]-z);
+      for(let j=0;j<9;j++) {
+        const q=j/8;
+        if(pull<.08+.14*q || pull>.3+.35*q) continue;
+        const edge=-.054+q*.079,h=.298-.021*sin(q*Math.PI);
+        facet([edge,h,.389,0,0],[edge+.002,h+.002,.388,.04,0],
+          [u+edge*.79,pinch[1]+edge*.56,depth,.08,.2],12,1.67);
+      }
     }
     if(t<.48) for(let j=0;j<12;j++) {
       const r=j/12,age=t-r*.021;
@@ -4354,10 +4553,13 @@ globalThis.makeActors = function () {
   const figure=makeMonsters({tube,oval,pose,legs,gait,joint,section,facet});
   return function (cam,time) {
     end=0;
+    pinch=null;
     shadows.fill(1000);
     if(cam.arms) {
       pose(cam.bodyX,cam.bodyZ,cam.heading);
-      if(cam.glance>.1 || cam.pitch<-.66) legs(cam.phase,cam.motion,false,cam.spine?.(cam.bodyX,cam.bodyZ,cam.heading),true);
+      if(cam.stand || cam.glance>.1 || cam.pitch<-.66)
+        legs(cam.phase,cam.motion,false,cam.stand?null:cam.spine?.(cam.bodyX,cam.bodyZ,cam.heading),
+          true,cam.stand,cam.forwardMotion,cam.sideMotion);
       const repair=cam.work?.patch?repairPose(cam.work):null;
       arm(-1,cam,repair);
       arm(1,cam,repair);
@@ -4404,7 +4606,7 @@ globalThis.makeActors = function () {
       }
     }
     if(cam.grip>0) grasp(cam);
-    return {data:data.subarray(0,end),shadows};
+    return {data:data.subarray(0,end),shadows,pinch};
   };
 };
 
@@ -5055,7 +5257,7 @@ globalThis.makeRenderer = function (gl, m) {
       const focal=cam.focal*Math.min(1,Math.sqrt(width/height));
       gl.uniform3f(prog.lens,focal*height/width,focal,cam.shift);
     }
-    const {data,shadows}=actors(cam,time);
+    const {data,shadows,pinch}=actors(cam,time);
     if(imprint?.job) {
       const deadline=performance.now()+2.8;
       do {
@@ -5093,8 +5295,8 @@ globalThis.makeRenderer = function (gl, m) {
     const work=cam.work;
     if(work?.done && work.peel) {
       const elapsed=work.age-work.contact;
-      if(elapsed<(work.wide?1.02:.61)) {
-        const mesh=work.peel(elapsed);
+      if(elapsed<(work.wide?1.02:1.06)) {
+        const mesh=work.peel(elapsed,pinch);
         gl.bindVertexArray(offcuts.vao);
         gl.bindBuffer(gl.ARRAY_BUFFER,offcuts.buffer);
         gl.bufferData(gl.ARRAY_BUFFER,mesh,gl.STREAM_DRAW);
@@ -5135,10 +5337,16 @@ globalThis.makeSession=function(token) {
     if(a.dead || b.dead || a.paused || b.paused) return false;
     const x=b.x-a.x,z=b.z-a.z,d=Math.hypot(x,z);
     if(d<.38 || d>2.3) return false;
-    const look=p=>(x*Math.sin(p.yaw)-z*Math.cos(p.yaw))*Math.cos(p.pitch)/d;
+    const height=p=>.31+1.235*CardboardMaze.stance(p.x,p.z);
+    const eye=height(a),dy=height(b)-eye;
+    const look=p=>((x*Math.sin(p.yaw)-z*Math.cos(p.yaw))*Math.cos(p.pitch)
+      +dy*Math.sin(p.pitch))/Math.hypot(d,dy);
     if(look(a)<.8 || look(b)>-.8) return false;
-    for(let i=1,n=Math.ceil(d/.04);i<n;i++)
-      if(!world.free(a.x+x*i/n,a.z+z*i/n,.045)) return false;
+    for(let i=1,n=Math.ceil(d/.04);i<n;i++) {
+      const px=a.x+x*i/n,pz=a.z+z*i/n;
+      if(!world.free(px,pz,.045)) return false;
+      if(eye+dy*i/n>.78 && !CardboardMaze.room(Math.round(px),Math.round(pz))) return false;
+    }
     return true;
   }
   function conversation(p,msg) {
@@ -5568,6 +5776,11 @@ globalThis.makeCoop=function(onMessage,onLoss,transport) {
     };
     for(const q of peers) {
       const t=1-Math.exp(-dt*18);
+      const dx=q.to.x-q.x,dz=q.to.z-q.z,d=Math.hypot(dx,dz);
+      if(d>.003) {
+        q.forwardMotion=(dx*Math.sin(q.heading)-dz*Math.cos(q.heading))/d;
+        q.sideMotion=(dx*Math.cos(q.heading)+dz*Math.sin(q.heading))/d;
+      }
       for(const field of ['x','z','phase','motion','heading']) q[field]+=(q.to[field]-q[field])*t;
       relative(q);
     }
@@ -5697,7 +5910,7 @@ globalThis.makeMouseLook=function(view,playing,look,pause,joining) {
   const clearance=[1,1];
   let glance=0, sideMotion=0, forwardMotion=1,grip=0,gripSide=1;
   let state='title', muted=false, phase=0, motion=0, intro=1;
-  let x=0,z=0,yaw=0,pitch=0, roomMix=0, dx=0,dz=0, distance=0;
+  let x=0,z=0,yaw=0,pitch=0, roomMix=0,stand=0, dx=0,dz=0, distance=0;
   let loaded='', timeout, drag=null, stick=null, sx=0, sy=0;
   let peers=[],connected=false,joining=false;
   let myId=0,paperDelay=0,previousProgress=0,listenNow=false;
@@ -5819,9 +6032,10 @@ globalThis.makeMouseLook=function(view,playing,look,pause,joining) {
       const a=wall.x-Math.round(x),b=wall.z-Math.round(z);
       const wide=wall.mode===(sealing?'open':'hole');
       work={wall,op,wide,age:0,wait:0,align:0,pull:0,strain:0,kick:0,
+        grab:!wide && !sealing?{insert:0,close:0,release:0,drop:0}:null,
         pressure:sealing?null:{manual:true,wide,a,b,x:wall.x-a*.5,z:wall.z-b*.5,side:1,serial:'hands-'+wall.id,reach:0},
         patch:sealing?world.patch(wide):null,
-        contact:sealing?2.24:wide?.62:.53,duration:sealing?2.73:wide?1.8:1.28,
+        contact:sealing?2.24:wide?.62:.53,duration:sealing?2.73:wide?1.8:1.68,
         x:wall.x-.94*a,z:wall.z-.94*b,yaw:Math.atan2(a,-b),p};
       dx=dz=0;
       return;
@@ -5869,12 +6083,22 @@ globalThis.makeMouseLook=function(view,playing,look,pause,joining) {
     w.align=ease(w.age/.29)*ease((w.duration-w.age)/.28);
     if(w.done && !w.patch) {
       const t=w.age-w.contact;
-      const second=w.wide?.26:.17,last=w.wide?.56:.35;
-      w.pull=.29*ease(t/.145)+.39*ease((t-second)/.157)+.32*ease((t-last)/.14);
+      const second=w.wide?.26:.25,last=w.wide?.56:.49;
+      // Seat two fingers behind the liner before applying tension. The
+      // first tug meets resistance, then the remaining fibres give way.
+      w.pull=w.wide?.29*ease(t/.145)+.39*ease((t-second)/.157)+.32*ease((t-last)/.14):
+        .24*ease((t-.203)/.182)+.18*ease((t-.37)/.15)+.58*ease((t-last)/.17);
       const impulse=start=>t<start?0:Math.sin(31*(t-start))*Math.exp(-14*(t-start));
       w.kick=impulse(0)-.86*impulse(second)+.68*impulse(last);
       if(previous<w.contact+second && t>=second) audio.handlePaper?.('split',w.wide);
       if(previous<w.contact+last && t>=last) audio.handlePaper?.('release',w.wide);
+    }
+    if(w.grab) {
+      const t=w.done?w.age-w.contact:0;
+      w.grab.insert=ease(t/.104);
+      w.grab.close=ease((t-.061)/.15);
+      w.grab.release=ease((t-.733)/.145);
+      w.grab.drop=ease((t-.79)/.244);
     }
   }
   function listen() {
@@ -5971,7 +6195,7 @@ globalThis.makeMouseLook=function(view,playing,look,pause,joining) {
     if(document.pointerLockElement) document.exitPointerLock();
     $('#end').classList[escaped?'add':'remove']('escaped');
     $('#end h2').textContent=escaped?'Daylight.':'It got you.';
-    $('#end p').textContent=Math.floor(distance)+' m crawled  ·  '+visited.size+(visited.size===1?' room':' rooms');
+    $('#end p').textContent=Math.floor(distance)+' m travelled  ·  '+visited.size+(visited.size===1?' room':' rooms');
     $('#end').hidden=false;
     $('#restart').disabled=true;
     setTimeout(()=>{
@@ -5981,7 +6205,7 @@ globalThis.makeMouseLook=function(view,playing,look,pause,joining) {
     },1150);
   }
   $('#restart').onclick=e=>{
-    x=z=yaw=pitch=dx=dz=distance=phase=motion=roomMix=glance=sideMotion=0;
+    x=z=yaw=pitch=dx=dz=distance=phase=motion=roomMix=stand=glance=sideMotion=0;
     forwardMotion=1;
     grip=0;
     previousProgress=paperDelay=0;
@@ -6133,7 +6357,7 @@ globalThis.makeMouseLook=function(view,playing,look,pause,joining) {
     const shift=down('ShiftLeft')||down('ShiftRight');
     if(!shift && stamina>=burst) winded=false;
     const sprint=shift && !winded && (forward!==0 || right!==0);
-    const speed=(1.17+.175*sin(phase*2))*(sprint?1.63:1)/Math.max(1,hypot(forward,right));
+    const speed=(1.17+.16*stand+(.175-.119*stand)*sin(phase*2))*(sprint?1.63:1)/Math.max(1,hypot(forward,right));
     dx=smooth(dx,(sin(yaw)*forward+cos(yaw)*right)*speed,16,dt);
     dz=smooth(dz,(sin(yaw)*right-cos(yaw)*forward)*speed,16,dt);
     const prevX=x,prevZ=z;
@@ -6155,8 +6379,9 @@ globalThis.makeMouseLook=function(view,playing,look,pause,joining) {
     }
     if(!work) glance=reduced?down('KeyQ'):smooth(glance,down('KeyQ'),10,dt);
     distance+=travelled;
-    phase+=travelled*2*Math.PI/.81;
     const room=CardboardMaze.room(Math.round(x),Math.round(z));
+    stand=room?CardboardMaze.stance(x,z):0;
+    phase+=travelled*2*Math.PI/(.81+.43*stand);
     roomMix=smooth(roomMix,room?1:0,3.8,dt);
     if(room) visited.add(room.id);
     for(let i=0;i<2;i++) clearance[i]=smooth(clearance[i],world.clearance(x,z,yaw,i*2-1),30,dt);
@@ -6166,6 +6391,7 @@ globalThis.makeMouseLook=function(view,playing,look,pause,joining) {
       showChat(snap.chat);
       if(peers.length!==snap.peers.length) notice((snap.peers.length+1)+' of 3 in the maze');
       peers=snap.peers;
+      for(const q of peers) q.stand=CardboardMaze.stance(q.x,q.z);
       stalker=snap.stalker;
       if(stalker?.escaped) {caught(true);return}
       apparition=encounterPose(snap.scene);
@@ -6196,7 +6422,7 @@ globalThis.makeMouseLook=function(view,playing,look,pause,joining) {
       apparition.level=1/(1+.24*(rx*rx+rz*rz));
     }
     story(dt,player);
-    audio.update(dt,motion,roomMix,phase,stalker,peers,apparition,rush);
+    audio.update(dt,motion,roomMix,phase,stalker,peers,apparition,rush,stand);
     if(stalker?.caught) caught();
   }
   let previous=0, time=0;
@@ -6218,25 +6444,26 @@ globalThis.makeMouseLook=function(view,playing,look,pause,joining) {
     const swaying=reduced?0:Math.sin(phase)*motion;
     const sway=(.013+.009*rush)*swaying;
     const breath=reduced?0:Math.sin(time*1.35);
-    let lean=.197*glance;
+    let lean=(.197-.112*stand)*glance;
     while(lean>.005 && !world.free(x+lean*Math.cos(yaw),z+lean*Math.sin(yaw),.138)) lean*=.75;
     const cam={
       x:x+(sway+lean)*Math.cos(yaw)-.055*intro, z:z+(sway+lean)*Math.sin(yaw)+.08*intro,
-      y:.31+roomMix*.013+.004*breath+.158*glance+(reduced?0:(.012+.009*rush)*motion*Math.sin(2*phase)),
-      yaw:yaw+intro*(.044+.005*breath)+2.88*glance, pitch:pitch-.087+.11*intro-.059*glance,
+      y:.31+roomMix*.013+1.235*stand+.004*breath+(.158-.139*stand)*glance+
+        (reduced?0:(.012+.009*rush)*motion*Math.sin(2*phase)),
+      yaw:yaw+intro*(.044+.005*breath)+2.88*glance, pitch:pitch-.087-.074*stand+.11*intro-.059*glance,
       roll:swaying*(.011+.014*rush)+intro*.021-.078*glance,
       shift:(innerWidth>innerHeight?.33:0)*intro,
       focal:1.33+intro*.17,
       bodyX:x,bodyZ:z,heading:yaw,glance,forwardMotion,sideMotion,spine:world.spine,grip,gripSide,id:myId,
       arms:intro<.42,phase,time,motion,roomMix,stalker:stalker?.hidden?null:stalker,clearance,peers,apparition,roof:world.roof,
-      rush,work,press,supplies:world.supplies
+      rush,stand,work,press,supplies:world.supplies
     };
     // Pivot around the neck when looking down. Keep the eyes in front
     // of the shoulders and keep both palms in the lower field of view.
     const tuck=ease((-cam.pitch-.68)/.84)*(1-glance)*(1-(work?.align||0));
     cam.tuck=tuck;
     if(tuck>0) {
-      let advance=(.098+.031*motion)*tuck;
+      let advance=(.098+.031*motion+.045*stand)*tuck;
       if(!world.free(cam.x+advance*Math.sin(yaw),cam.z-advance*Math.cos(yaw),.124)) {
         let lo=0,hi=advance;
         for(let i=0;i<6;i++) {
@@ -6248,8 +6475,8 @@ globalThis.makeMouseLook=function(view,playing,look,pause,joining) {
       }
       cam.x+=advance*Math.sin(yaw);
       cam.z-=advance*Math.cos(yaw);
-      cam.y+=(.052+.014*motion)*tuck;
-      cam.pitch+=(.12+.056*motion)*tuck;
+      cam.y+=((.052+.014*motion)*(1-stand)-.093*stand)*tuck;
+      cam.pitch+=(.12+.056*motion)*(1-stand)*tuck;
       cam.focal-=.052*tuck;
     }
     cam.pitch=Math.max(-1.45,cam.pitch);
@@ -6268,10 +6495,11 @@ globalThis.makeMouseLook=function(view,playing,look,pause,joining) {
       cam.roll*=1-k;cam.glance*=1-k;
       if(!reduced && work.pressure) {
         const effort=work.strain*(1-work.pull)*k;
-        const lean=.026*effort-.038*work.kick;
+        const tug=work.grab?work.pull*(1-work.grab.release):0;
+        const lean=.026*effort-.038*work.kick-.026*tug;
         cam.x+=lean*Math.sin(work.yaw);cam.z-=lean*Math.cos(work.yaw);
         cam.roll+=.017*effort+.032*work.kick;
-        cam.pitch-=.024*work.kick;
+        cam.pitch-=.024*work.kick+.064*tug;
       }
       cam.arms=true;
     }
