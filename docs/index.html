@@ -2299,7 +2299,7 @@ globalThis.makeWorld = function (m) {
   const {cell:base,room} = CardboardMaze;
   const dirs = [[0,-1],[1,0],[0,1],[-1,0]];
   const H=.82;
-  const cache = new Map(), marks = new Map(), lids=new Map();
+  const cache = new Map(), marks = new Map(), lids=new Map(),walls=new WeakMap();
   const height = r => r ? r.r + 1.15 : H;
   let mesh, zone;
   // A removable divider occupies one solid grid square. Its two liners
@@ -2396,33 +2396,82 @@ globalThis.makeWorld = function (m) {
       power:mode==='open'?1:mode==='sealed'?.64:.3};
     return mode==='open'?'Passage open':mode==='sealed'?'Taped shut':'Peephole';
   }
-  function liner(x,z,dx,dz,edit) {
-    const {at,face}=panel(x+.5*dx,z+.5*dz,dx,dz);
-    const wide=edit.mode==='open'||edit.wide,w=wide?.407:.119,y0=wide?0:.218,y1=wide?.681:.431;
-    face(-.5,0,.5-w,H,.015,m.crushed,.86);
-    face(w,0,.5-w,H,.015,m.worn,1.02);
-    face(-w,y1,2*w,H-y1,.015,m.plain,.95);
-    if(y0) face(-w,0,2*w,y0,.015,m.worn,.96);
-    // Break up all four edges. Longer strips cling to the corners, while
-    // the centre of the passage and its floor remain clear.
-    const rnd=random(x+dx,z+dz);
-    function fringe(length,point) {
-      const count=Math.ceil(length/.013);
-      let a,b;
-      for(let i=0;i<=count;i++) {
-        const t=i/count,corner=Math.pow(Math.abs(2*t-1),4);
-        const bite=(wide?.036:.022)*(.21+rnd()**2+.89*corner);
-        const root=point(t,0,.015),lip=point(t,bite,.021+.026*rnd());
-        if(i) {
-          quad(a,b,lip,root,m.flutes,1.17,.09,.13);
-          edge(b,lip,[dx*.008,0,dz*.008],1.31);
-        }
-        a=root;b=lip;
+  // Carve the actual printed triangles. The offcuts keep their UVs, creases
+  // and colour. All distances are in the sheet's own horizontal/vertical axes.
+  function outline(wide) {
+    return wide?
+      [[-.387,-.045],[.357,-.045],[.406,.224],[.344,.47],[.175,.626],
+       [-.038,.667],[-.23,.587],[-.362,.437],[-.406,.201]]:
+      [[-.069,.312],[-.035,.276],[.009,.269],[.068,.302],[.056,.351],[.019,.387],[-.05,.358]];
+  }
+  function splitFace(poly,dist) {
+    const yes=[],no=[];
+    if(poly.length<3) return [yes,no];
+    let a=poly[poly.length-1],da=dist(a);
+    for(const b of poly) {
+      const db=dist(b);
+      if((db>0 && da<0)||(db<0 && da>0)) {
+        const v=mix(a,b,da/(da-db));
+        yes.push(v);no.push(v);
       }
+      if(db>=0) yes.push(b);
+      if(db<=0) no.push(b);
+      a=b;da=db;
     }
-    for(const s of [-1,1]) {
-      fringe(y1-y0,(t,d,h)=>at(s*(w-d),y0+(y1-y0)*t,h));
-      if(s>0 || y0) fringe(2*w,(t,d,h)=>at(w*(2*t-1),(s>0?y1:y0)-s*d,h));
+    return [yes,no];
+  }
+  function triangulate(p,out) {
+    for(let i=2;i<p.length;i++) out.push(...p[0],...p[i-1],...p[i]);
+  }
+  function cutter(x,z,dx,dz,wide) {
+    const pts=outline(wide);
+    const across=v=>dx*(v[2]-z)-dz*(v[0]-x);
+    const planes=pts.map(([u,h],i)=>{
+      const [a,b]=pts[(i+1)%pts.length];
+      return v=>(a-u)*(v[1]-h)-(b-h)*(across(v)-u);
+    });
+    function clip(poly,out) {
+      for(const plane of planes) {
+        const [inside,outside]=splitFace(poly,plane);
+        if(out) triangulate(outside,out);
+        if(inside.length<3) return [];
+        poly=inside;
+      }
+      return poly;
+    }
+    return {across,planes,clip};
+  }
+  function liner(x,z,dx,dz,edit,start) {
+    const {at,face}=panel(x+.5*dx,z+.5*dz,dx,dz);
+    const wide=edit.mode==='open'||edit.wide;
+    const {across,planes,clip}=cutter(x,z,dx,dz,wide);
+    const original=mesh.splice(start);
+    const rnd=random(x+dx,z+dz);
+    for(let k=0;k<original.length;k+=33) {
+      const cut=clip([0,11,22].map(d=>original.slice(k+d,k+d+11)),mesh);
+      for(let j=0;j<cut.length;j++) {
+        const a=cut[j],b=cut[(j+1)%cut.length];
+        if(!planes.some(f=>Math.abs(f(a))<1e-7 && Math.abs(f(b))<1e-7)) continue;
+        const span=length(a,b);
+        if(span<.0002) continue;
+        const n=Math.ceil(span/(wide?.013:.005));
+        let root=a,lip=a;
+        for(let i=1;i<=n;i++) {
+          const p=mix(a,b,i/n);
+          const u=across(p),h=p[1]-.328;
+          const d=Math.hypot(u,h)||1;
+          const bite=(wide?.03:.012)*(.22+.78*rnd());
+          const lift=.006+.022*rnd();
+          const q=[p[0]-dx*lift+dz*bite*u/d,p[1]-bite*h/d,p[2]-dz*lift-dx*bite*u/d];
+          quad(root,lip,q,p,m.flutes,1.26,.084,.085);
+          edge(lip,q,[dx*.005,0,dz*.005],1.46);
+          if(rnd()<.42) {
+            const tip=[q[0]-dx*.008+dz*.009*u/d,q[1]-.006*h/d,q[2]-dz*.008-dx*.009*u/d];
+            quad(q,mix(q,lip,.24),tip,tip,m.edge,1.53,.036,.014);
+          }
+          root=p;lip=q;
+        }
+      }
     }
     if(edit.mode==='sealed') {
       const {half,bottom,top,span,rows}=patch(wide);
@@ -2434,6 +2483,91 @@ globalThis.makeWorld = function (m) {
         for(let j=1;j<path.length;j++) tape(anchor(path[j-1]),anchor(path[j]),[0,.031,0],1.26,m.orange);
       }
     }
+  }
+  function peel(w) {
+    const {a,b,x,z}=w.pressure;
+    const cx=x-.5*a,cz=z-.5*b;
+    const src=cache.get(keyOf(cx,cz));
+    const range=walls.get(src)?.get(keyOf(a,b));
+    if(!range) return null;
+    const {clip,across}=cutter(cx,cz,a,b,w.wide);
+    const parts=[[],[],[],[]],wide=w.wide;
+    // Both sides of a fracture share the same broken line. Slice the
+    // original triangles in narrow strips, preserving the print at every
+    // new vertex, including where a rip crosses a fold or a tape strip.
+    const rnd=random(cx+a,cz+b),n=wide?26:12;
+    const step=(wide?.42:.074)/n;
+    const cracks=[1,-1].map(s=>Array.from({length:n+1},(_,i)=>{
+      const d=i*step;
+      const rough=()=>i?(rnd()-.5)*(wide?.046:.009):0;
+      return [.323+d*(s>0?.71:.96)+rough()+.09*d*Math.sin(i*.72),
+              .323-d*(s>0?.94:.54)+rough()+.12*d*Math.sin(i*.57)];
+    }));
+    for(let i=range[0];i<range[1];i+=33) {
+      const tri=[0,11,22].map(d=>Array.from(src.subarray(i+d,i+d+11)));
+      const patch=clip(tri);
+      if(!patch.length) continue;
+      for(const [side,half] of splitFace(patch,across).entries()) {
+        if(!half.length) continue;
+        const distance=v=>side?-across(v):across(v);
+        const first=Math.max(0,Math.floor(Math.min(...half.map(distance))/step));
+        let rest=half;
+        for(let k=first;k<n && rest.length;k++) {
+          const [strip,next]=splitFace(rest,v=>(k+1)*step-distance(v));
+          rest=next;
+          if(!strip.length) continue;
+          const p=cracks[side][k],q=cracks[side][k+1];
+          const line=j=>v=>v[1]-p[j]-(q[j]-p[j])*(distance(v)/step-k);
+          const [top,lower]=splitFace(strip,line(0));
+          const [tab,bottom]=splitFace(lower,line(1));
+          triangulate(tab,parts[side*2]);
+          triangulate(top,parts[3]);
+          triangulate(bottom,parts[1]);
+        }
+      }
+    }
+    const rest=new Float32Array(parts.reduce((size,p)=>size+p.length,0));
+    let start=0;
+    for(const part of parts) {
+      rest.set(part,start);
+      start+=part.length;
+    }
+    const moving=rest.slice();
+    const smooth=u=>{u=Math.min(1,Math.max(0,u));return u*u*(3-2*u)};
+    return t=>{
+      let i=0;
+      for(let j=0;j<4;j++) {
+        const stop=i+parts[j].length;
+        const horizontal=j%2===0,sign=(j===0||j===3)?1:-1;
+        const lag=(wide?[.04,.22,.15,.37]:[.13,0,.048,.095])[j];
+        const bend=smooth((t-lag)/(wide?.39:.18));
+        const flick=smooth((t-lag-(wide?.27:.1))/(wide?.28:.18));
+        const drop=smooth((t-lag-(wide?.44:.19))/(wide?.29:.21));
+        const held=j===0;
+        const angle=(held?.83:2.06)*bend+.34*flick;
+        const radius=wide?[.382,.33,.394,.326][j]:[.06,.049,.062,.054][j];
+        const hinged=j===2||j===3;
+        for(;i<stop;i+=11) {
+          const u=a*(rest[i+2]-z)-b*(rest[i]-x),v=rest[i+1]-.323;
+          const d=Math.max(0,radius-sign*(horizontal?u:v));
+          const theta=angle+.26*bend*(d/radius-.5);
+          const travel=sign*d*(1-Math.cos(theta));
+          const bow=Math.sin(theta)*d;
+          // A piece held in the right hand breaks loose, follows the wrist
+          // and drops. Other tabs fold backwards into the hollow wall.
+          const depth=held?Math.min(.135,bow*(wide?.44:1.55))+.07*drop:
+            (wide?.087:0)*Math.sin(Math.PI*bend)-bow*.85;
+          const pressure=(wide?.042:-.046)*(1-bend)*Math.max(0,1-Math.hypot(wide?Math.abs(u)-.06:u,v)/.13);
+          const offset=(horizontal?travel:0)+(held?(wide?.075:.042)*flick:0);
+          const y=(horizontal?0:travel)-(held?.105:0)*bend-(hinged?0:.91*drop);
+          moving[i]=rest[i]-b*offset-a*(depth+pressure);
+          moving[i+1]=rest[i+1]+y;
+          moving[i+2]=rest[i+2]+a*offset-b*(depth+pressure);
+          moving[i+6]=rest[i+6]*(1-.32*bend);
+        }
+      }
+      return moving;
+    };
   }
   function passage(wall) {
     const {x,z,horizontal:across}=wall;
@@ -2859,7 +2993,7 @@ globalThis.makeWorld = function (m) {
     CardboardSets.build(r,{quad,horizontal,panel,m,visitor:changed.get(r.id)});
     if(progress===3 && r.id===destination(2).id) cord(r);
   }
-  function smallBox(x,z) {
+  function smallBox(x,z,ranges) {
     const gap=cuts.get(keyOf(x,z));
     if(gap) return passage(gap);
     const rnd=random(x,z), vertical=cell(x,z-1)||cell(x,z+1);
@@ -2885,9 +3019,9 @@ globalThis.makeWorld = function (m) {
         tunnelWall(x,z,dx,dz,mat,rnd);
         const edit=cuts.get(keyOf(x+dx,z+dz));
         if(edit) {
-          mesh.length=start;
-          liner(x,z,dx,dz,edit);
+          liner(x,z,dx,dz,edit,start);
         }
+        ranges.set(keyOf(dx,dz),[start,mesh.length]);
       } else if (next===1 && dx+dz===1) {
         lintel(x+dx*.5,z+dz*.5,dx,dz,rnd,false);
       }
@@ -2921,8 +3055,11 @@ globalThis.makeWorld = function (m) {
       if(!r || !seen.has(id)) {
         if(!cache.has(id)) {
           mesh=[];
-          if(r) bigRoom(r); else smallBox(x,z);
-          cache.set(id,new Float32Array(mesh));
+          const ranges=new Map();
+          if(r) bigRoom(r); else smallBox(x,z,ranges);
+          const data=new Float32Array(mesh);
+          if(ranges.size) walls.set(data,ranges);
+          cache.set(id,data);
           if(cache.size>240) {
             const oldest=cache.keys().next().value;
             cache.delete(oldest);
@@ -3035,7 +3172,7 @@ globalThis.makeWorld = function (m) {
     for(const key of active) if(!marks.has(key)) toggle(key);
   }
   return {nearby,free,aim,syncMarks,mark:(...pose)=>toggle(aim(...pose)),clearance,spine,roof,
-    supplies,collect,rolls,loseTape,patch,occupied,
+    supplies,collect,rolls,loseTape,patch,occupied,peel,
     offer,action,observe,snapshot,apply,route,atCord,edited:(x,z)=>cuts.has(keyOf(x,z)),get revision(){return revision},
     get noise(){return noise},get progress(){return progress}};
 };
@@ -3081,7 +3218,7 @@ globalThis.makeImprint=function*(meshes,p) {
       // Push the original printed liner away under the index pad, or
       // lift both lips of a peephole toward the wrists before it splits.
       const vertical=v[1]-.326;
-      const x=p.wide?abs(u)-.108:u;
+      const x=p.wide?abs(u)-.061:u;
       const r=Math.hypot(x,vertical);
       const folds=Math.cos(Math.atan2(vertical,x)*8+u*19);
       const force=ridge(x,vertical,.134,.127);
@@ -3617,7 +3754,8 @@ globalThis.makeActors = function () {
     const step=gait(cam.phase,s);
     const lift=step.lift*cam.motion;
     const travel=step.travel*cam.motion;
-    const stride=.357+travel*cam.forwardMotion+(1-cam.motion)*(.045+s*.061);
+    const tucked=cam.tuck||0;
+    const stride=.357+travel*cam.forwardMotion+(1-cam.motion)*(.045+s*.061-tucked*(.125+.027*s));
     const space=cam.clearance[s<0?0:1];
     const brace=max(0,min(1,(stride+.20-space)/.29));
     let tilt=brace*(1.404+.035*s)-lift*.18;
@@ -3625,6 +3763,15 @@ globalThis.makeActors = function () {
     let spread=min(.211+.021*lift-.019*travel+.63*s*travel*cam.sideMotion,.075+.37*space);
     let rise=.025+(.105+.027*(cam.rush||0))*lift+brace*(.068+.015*s);
     let turn=(.095+lift*.136+.07*s)*(1-brace)-brace*(.075-.038*s);
+    // At the base of a wall let the palms slide down and angle inwards.
+    // A vertical, fully extended hand here would pass right by the eye.
+    const close=smooth((.245-space)/.16);
+    const low=brace*(tucked+.52*close*(1-tucked));
+    tilt-=low*(.38+.08*s-.19*close);
+    turn+=low*(.26+.049*s);
+    spread+=.048*close;
+    rise-=low*(.047+.01*s+.051*lift);
+    reach=max(.018,reach-low*.064);
     const w=cam.work;
     let hook=0,point=0,weight=0;
     if(repair) {
@@ -3645,7 +3792,7 @@ globalThis.makeActors = function () {
       }
     } else if(w) {
       const {age,contact,wide,strain,kick}=w;
-      const pull=w.pull+(wide?s*.081*sin(w.pull*Math.PI):0);
+      const pull=w.pull+(wide?s*.144*sin(w.pull*Math.PI):0);
       const braceHand=!wide && s<0;
       const lead=braceHand?.085:s<0?.035:0;
       weight=smooth((age+lead-.045)/.27)*smooth((w.duration-age)/.32);
@@ -3660,13 +3807,13 @@ globalThis.makeActors = function () {
         spread=move(spread,.203+.008*strain);rise=move(rise,.197-.012*pull);turn=move(turn,.034);
       } else {
         point=wide?0:weight*(1-pull);
-        hook=weight*smooth((age-contact+(wide?.18:.018))/(wide?.18:.14))*(1-release);
-        tilt=move(tilt,(wide?.49:.54)+.39*pull+.067*strain-.062*kick);
-        spread=move(spread,(wide?.084+.238*pull+.019*recoil:.098+.054*pull)+.012*s*kick);
-        rise=move(rise,(wide?.27-s*.019:.258)-.093*pull+.034*s*recoil+.013*kick);
-        const pressure=wide?.028-.035*strain:-.054+.068*strain;
-        reach=move(reach,.15+(wide?.128:.134)*thrust+pressure*(1-pull)-.096*pull-.027*recoil-.032*kick);
-        turn=move(turn,wide?-.094-.21*pull:.35-.56*pull);
+        hook=weight*smooth((age-contact+(wide?.22:.012))/(wide?.22:.105))*(1-release);
+        tilt=move(tilt,(wide?.48:.45)+.32*pull+.092*strain-.07*kick);
+        spread=move(spread,(wide?.078+.198*pull+.017*recoil:.112+.04*pull)+.009*s*kick);
+        rise=move(rise,(wide?.269-s*.034:.262)-.105*pull-.041*s*recoil+.01*kick);
+        const pressure=wide?.033-.038*strain:-.054+.099*strain;
+        reach=move(reach,.15+(wide?.126:.134)*thrust+pressure*(1-pull)-.073*pull-.018*recoil-.027*kick);
+        turn=move(turn,wide?.052-.15*pull:.386-.27*pull);
       }
     }
     const u=cos(tilt),v=sin(tilt);
@@ -3675,22 +3822,26 @@ globalThis.makeActors = function () {
       return [s*(spread+cos(turn)*x-f*sin(turn)),rise+y*u+z*v,reach+f*cos(turn)+x*sin(turn),w,h,tone];
     };
     const wrist=hand(0,0,0).slice(0,3);
-    const shoulder=[s*.157,.192+.015*cam.motion*sin(cam.phase)*s,-.069+.045*travel];
-    const elbow=joint(shoulder,wrist,[s,-.64,-.42],.337,.319);
+    // Let the shoulder blade slide forward with the reach. The upper arm
+    // stays behind the eye even at the long end of a hurried stride.
+    const shoulder=[s*(.155+.006*lift),.173+.011*cam.motion*sin(cam.phase)*s,-.109+.19*travel-.035*low];
+    const elbow=joint(shoulder,wrist,[s*.82,-1,-.38],.304,.285);
     elbow[1]=max(.059,elbow[1]);
-    elbow[0]=s*min(.368,Math.abs(elbow[0]));
+    elbow[0]=s*min(.303+.025*weight,Math.abs(elbow[0]));
     const i=s<0?0:3;
     shadows.set(frame(hand(0,0,.082)),i);
     shadows.set(frame(lerp(elbow,wrist,.62)),9+i);
     // Fitted upper arm, folds around the elbow and a ribbed, worn cuff.
     const upper=(...p)=>section(shoulder,elbow,...p);
     const fore=(...p)=>section(elbow,wrist,...p);
-    tube([upper(-.13,.061),upper(.08,.084),upper(.36,.077),upper(.59,.069),
-      upper(.69,.075,.069,.86),upper(.75,.066),upper(.87,.072),upper(.99,.068),
-      upper(1.09,.046),upper(1.15,.016)],1,16);
-    tube([fore(-.125,.027),fore(-.03,.062),fore(.16,.067,.062),
-      fore(.24,.062,.059,.91),fore(.29,.067,.063),fore(.33,.063,.065),
-      fore(.42,.053,.054,.78),fore(.46,.057,.058),fore(.53,.059,.057),
+    tube([upper(-.21,.031),upper(-.12,.06),upper(.04,.074),upper(.14,.078,.073,.93),
+      upper(.19,.073,.068,.62),upper(.23,.075,.071),upper(.37,.067),
+      upper(.48,.062,.063,.82),upper(.56,.066),upper(.59,.062,.061,.67),
+      upper(.69,.069,.064,.97),upper(.75,.059),upper(.87,.065),upper(.99,.058),
+      upper(1.09,.042),upper(1.15,.016)],1,24);
+    tube([fore(-.125,.027),fore(-.03,.057),fore(.11,.060,.057),fore(.16,.058,.056,.85),
+      fore(.24,.055,.053,.86),fore(.29,.061,.056),fore(.33,.057,.058),
+      fore(.42,.049,.048,.78),fore(.46,.053,.052),fore(.53,.054,.052),
       fore(.64,.048,.045,.9),fore(.68,.043,.039,.65),fore(.695,.044,.042,.82),
       fore(.817,.042,.039),fore(.825,.042,.04,.65),fore(.836,.043,.04,.92),
       fore(.845,.032,.029,.42)],1,22);
@@ -3891,10 +4042,10 @@ globalThis.makeActors = function () {
     for(const p of faces) put(p);
   }
 
-  function legs(phase,motion,enemy,path) {
+  function legs(phase,motion,enemy,path,local=false) {
     bodyPath=path;
     const cloth=enemy?4:7;
-    const pelvis=.155+.014*motion*sin(phase*2);
+    const pelvis=(enemy?.155:.181)+.014*motion*sin(phase*2);
     const sway=.013*sin(phase)*motion;
     if(!enemy) {
       tube([[sway,pelvis,-.645,.081,.052],[sway,pelvis,-.602,.134,.083],
@@ -3902,16 +4053,37 @@ globalThis.makeActors = function () {
       tube([[sway,pelvis,-.469,.133,.085],[sway,pelvis,-.464,.149,.093],
         [sway,pelvis,-.44,.15,.094],[sway,pelvis,-.436,.148,.092,.52],
         [sway,pelvis,-.422,.159,.099],[sway,pelvis,-.39,.152,.096],
-        [sway,pelvis,-.372,.144,.091,.66],[sway,.157,-.35,.151,.093],
-        [0,.153,-.33,.142,.094],[0,.157,-.23,.158,.099],[0,.155,-.12,.177,.105],
-        [0,.148,-.07,.146,.094],[0,.14,-.024,.089,.061]],1,22,.86);
+        [sway,pelvis,-.372,.144,.091,.66],[sway,.172,-.35,.151,.093],
+        [0,.162,-.33,.142,.094],[0,.157,-.23,.158,.099],[0,.162,-.157,.183,.1],
+        [0,.159,-.128,.184,.095,.8],[0,.157,-.102,.182,.098],[0,.154,-.076,.164,.088],
+        [0,.151,-.061,.144,.082,.86],[0,.154,-.048,.106,.069],
+        [0,.147,-.035,.09,.055],[0,.137,-.03,.066,.044],[0,.133,-.031,.003,.003]],1,28,.86);
+      if(local) {
+        // Join the deltoids to the torso with raglan seams and a rolled neckline.
+        for(const s of [-1,1]) {
+          const h=.163+.011*s*motion*sin(phase);
+          tube([[s*.134,h,-.195,.049,.052],[s*.14,h,-.151,.079,.086],
+            [s*.143,h,-.117,.085,.089],[s*.14,h,-.087,.078,.087,.85],
+            [s*.137,h,-.069,.074,.077],[s*.135,h,-.05,.062,.069,.96],
+            [s*.126,h,-.032,.048,.057],[s*.123,h,-.02,.013,.024,.72]],1,22);
+        }
+        tube([[0,.164,-.094,.109,.075,.52],[0,.169,-.078,.117,.079,.78],
+          [0,.166,-.071,.115,.076,.67],[0,.166,-.057,.113,.074,.94],
+          [0,.16,-.043,.101,.063],[0,.16,-.038,.098,.061,.65],
+          [0,.156,-.042,.086,.055,.35]],1,32);
+      }
     }
     for(const s of [-1,1]) {
       const step=gait(phase,-s);
       const extend=step.travel*motion+s*.081*(1-motion);
       const hip=[s*.079+sway,pelvis,-.545];
-      const knee=[s*(.196+.31*extend),.063+.049*motion*step.lift,-.742+extend*.91];
-      const ankle=[s*(.147+.18*extend),.077+.131*motion*step.lift,knee[2]-.367+step.lift*motion*.044];
+      // Draw the recovering knee out to the side and roll the weight onto
+      // the opposite one. Keep the instep down while its knee is planted.
+      const advance=smooth((extend+.152)/.34);
+      const lift=motion*step.lift;
+      const knee=enemy?[s*(.196+.31*extend),.063+.049*lift,-.742+extend*.91]:
+        [s*(.133+.121*advance+.019*lift),.067+.053*lift,-.809+.81*extend];
+      const ankle=[s*(.147+.18*extend),(enemy?.077:.056)+.114*lift,knee[2]-.367+lift*.044];
       const thigh=(...p)=>section(hip,knee,...p);
       const calf=(...p)=>section(knee,ankle,...p);
       tube([thigh(-.22,.058),thigh(.08,.098),thigh(.3,.094),thigh(.52,.084),thigh(.7,.071),
@@ -4076,52 +4248,37 @@ globalThis.makeActors = function () {
     }
     if(r.hold>.01) spool(r.x,r.y-.34*(1-r.hold),r.z,2*span*(r.passes[0]+r.passes[1])/.054);
   }
-  // Temporary strips bridge the permanent cut until the hands peel it clear.
+  // Light fibres cling to the moving lips. The actual pieces of the wall
+  // are drawn by the solid pass, with their original printing intact.
   function tear(w) {
     const {wide,pull}=w,t=w.age-w.contact;
-    const width=wide?.407:.119,low=wide?0:.218,high=wide?.681:.431;
-    const strip=(a,b,c,d,k)=>{
-      facet(a,b,c,12,k);facet(c,d,a,12,k);
-    };
-    for(const s of [-1,1]) {
-      let prev;
-      const drag=pull+(wide?s*.081*sin(pull*Math.PI):0);
-      if(drag<1) for(let j=0;j<=48;j++) {
-        const v=j/48,y=low+v*(high-low);
-        const r=sin(5.41*j+s)+.46*cos(4.31*j);
-        const edge=wide && y>=.218 && y<=.431?.107:0;
-        const delay=(.48+.071*sin(14*v+s))*Math.abs(2*v-1);
-        const f=max(0,(drag-delay)/(1-delay)),curl=sin(f*Math.PI);
-        const lip=edge+(width-edge)*f+(.009*r-(wide?.026:.007)*curl)*(1-f);
-        const depth=.416-(wide?.116:.065)*curl*(1+.09*r)-.019*w.kick+
-          (wide?-.039:.048)*(1-f)**4*max(0,1-Math.abs(y-.325)*8);
-        const tipY=y+curl*(.006*r-(wide?.033:.009)*s);
-        const row=[
-          [s*lip,tipY,depth,.02,v],
-          [s*(lip+.008*(1-f)),tipY,depth-.003,.027,v],
-          [s*(lip*.8+width*.2),y,.414-.077*curl,.12,v],
-          [s*(lip*.49+width*.51),y,.409-.019*curl,.27,v],
-          [s*width,y,.425,.5,v]
-        ];
-        if(prev) for(let k=0;k<4;k++) strip(prev[k],row[k],row[k+1],prev[k+1],[1.69,.75,1.1,.89][k]);
-        if(f>.015 && f<.89) {
-          // Short strands bridge the split, stretch and break at different loads.
-          const strand=(.006+.012*Math.abs(r))*(1-f);
-          facet(row[0],[s*lip,tipY+.0016,depth,0,.1],
-            [s*(lip-strand),tipY+.006*r,depth-.008*curl,.08,v],12,1.92);
-        }
-        prev=row;
-      }
-      for(let j=0;j<14;j++) {
-        const dt=t-j*(wide?.045:.026)-(s>0?.033:0);
-        if(dt<0) continue;
-        const h=.31+.076*sin(j*6.9+s)+dt*(.34+.42*cos(j*2.7+s))-4.9*dt*dt;
-        if(h<.013) continue;
-        const x=s*((wide?.096+.012*j:.016)+dt*(.21+.17*sin(j*4.6)));
-        const z=.409-dt*(.33+.18*sin(j*3.1)),a=j+s*dt*23;
-        const r=.004+.009*(.5+.5*cos(j));
-        facet([x-r,h,z,0,0],[x+r,h+r,z,.1,0],[x,h+r*1.7*cos(a),z+r*1.7*sin(a),0,.1],12,1.38);
-      }
+    for(let i=0;i<38;i++) {
+      const noise=sin(i*41.51+1.5),side=noise<0?-1:1;
+      const delay=(wide?.54:.27)*i/38;
+      const age=t-delay;
+      if(age<0) continue;
+      const radius=.001+.0035*(1+cos(3.43*i));
+      const x=side*((wide?.054:.012)+(wide?.212:.044)*i/38);
+      const y=.32+(wide?.139:.038)*sin(i*17.82);
+      const z=.38-.074*pull;
+      const f=age*(.28+noise*.22);
+      const h=y+age*(.07+.33*sin(i*4.6))-3.72*age*age;
+      const u=x+f*noise,d=z-f;
+      if(h<.006 || d<.04) continue;
+      const angle=26*age*side+i;
+      const strand=radius*(i%3===0?.14:1);
+      const p=[u-strand,h,d,0,0],q=[u+strand,h+radius*.42,d,.13,0];
+      const tip=[u+.006*noise,h+radius*2.7*cos(angle),d+radius*2.7*sin(angle),.1,.37];
+      facet(p,q,tip,12,1.43);
+      facet(q,[u+radius,h-radius,d+.002,.17,.13],tip,12,1.06);
+    }
+    if(t<.48) for(let j=0;j<12;j++) {
+      const r=j/12,age=t-r*.021;
+      if(age<0 || age>.083+.091*r) continue;
+      const dir=j%2===0?1:-1;
+      const x=dir*(wide?.061:.013),y=.292+.065*r;
+      const tip=x+dir*age*(wide?.6:.19);
+      facet([x,y,.394,0,0],[x,y+.0017,.394,0,.03],[tip,y-.025*r,.391-age*.26,.13,.06],12,1.79);
     }
   }
   // The cut opens along a crease. All points stay relative to the wall,
@@ -4200,7 +4357,7 @@ globalThis.makeActors = function () {
     shadows.fill(1000);
     if(cam.arms) {
       pose(cam.bodyX,cam.bodyZ,cam.heading);
-      if(cam.glance>.1 || cam.pitch<-.66) legs(cam.phase,cam.motion,false,cam.spine?.(cam.bodyX,cam.bodyZ,cam.heading));
+      if(cam.glance>.1 || cam.pitch<-.66) legs(cam.phase,cam.motion,false,cam.spine?.(cam.bodyX,cam.bodyZ,cam.heading),true);
       const repair=cam.work?.patch?repairPose(cam.work):null;
       arm(-1,cam,repair);
       arm(1,cam,repair);
@@ -4857,7 +5014,7 @@ globalThis.makeRenderer = function (gl, m) {
     }
     return {vao,buffer};
   }
-  const world=geometry(),figures=geometry();
+  const world=geometry(),figures=geometry(),offcuts=geometry();
   let vertices=0,imprint=null;
   function storeMesh(meshes) {
     const data=new Float32Array(meshes.reduce((n,mesh)=>n+mesh.length,0));
@@ -4933,6 +5090,17 @@ globalThis.makeRenderer = function (gl, m) {
     gl.uniform1f(boxes.grain,Math.floor(time*24)%1024);
     gl.uniform3fv(boxes.shadows,shadows);
     gl.drawArrays(gl.TRIANGLES,0,vertices);
+    const work=cam.work;
+    if(work?.done && work.peel) {
+      const elapsed=work.age-work.contact;
+      if(elapsed<(work.wide?1.02:.61)) {
+        const mesh=work.peel(elapsed);
+        gl.bindVertexArray(offcuts.vao);
+        gl.bindBuffer(gl.ARRAY_BUFFER,offcuts.buffer);
+        gl.bufferData(gl.ARRAY_BUFFER,mesh,gl.STREAM_DRAW);
+        gl.drawArrays(gl.TRIANGLES,0,mesh.length/11);
+      }
+    }
     if(data.length) {
       camera(people);
       gl.bindVertexArray(figures.vao);
@@ -5679,11 +5847,15 @@ globalThis.makeMouseLook=function(view,playing,look,pause,joining) {
       w.strain=ease((w.age-.29)/(w.contact-.29));
       w.pressure.reach=w.strain;
       w.pressure.fingers=ease((w.age-.18)/.12);
+      // Prepare the moving sheet during the reach, away from the frame
+      // that commits the collision change and rebuilds the passage.
+      if(previous<.14 && w.age>=.14) w.peel=world.peel(w);
       if(previous<.26 && w.age>=.26) audio.handlePaper?.('press',w.wide);
     }
     if(w.age>=w.contact && !w.sent) {
       const current=world.offer(w.p);
       if(current?.id!==w.wall.id || current.mode!==w.wall.mode) {work=null;return}
+      if(w.pressure && !w.peel) w.peel=world.peel(w);
       commitPaper(w.p,w.op);
       w.sent=true;
     }
@@ -6059,6 +6231,28 @@ globalThis.makeMouseLook=function(view,playing,look,pause,joining) {
       arms:intro<.42,phase,time,motion,roomMix,stalker:stalker?.hidden?null:stalker,clearance,peers,apparition,roof:world.roof,
       rush,work,press,supplies:world.supplies
     };
+    // Pivot around the neck when looking down. Keep the eyes in front
+    // of the shoulders and keep both palms in the lower field of view.
+    const tuck=ease((-cam.pitch-.68)/.84)*(1-glance)*(1-(work?.align||0));
+    cam.tuck=tuck;
+    if(tuck>0) {
+      let advance=(.098+.031*motion)*tuck;
+      if(!world.free(cam.x+advance*Math.sin(yaw),cam.z-advance*Math.cos(yaw),.124)) {
+        let lo=0,hi=advance;
+        for(let i=0;i<6;i++) {
+          const d=(lo+hi)*.5;
+          if(world.free(cam.x+d*Math.sin(yaw),cam.z-d*Math.cos(yaw),.124)) lo=d;
+          else hi=d;
+        }
+        advance=lo;
+      }
+      cam.x+=advance*Math.sin(yaw);
+      cam.z-=advance*Math.cos(yaw);
+      cam.y+=(.052+.014*motion)*tuck;
+      cam.pitch+=(.12+.056*motion)*tuck;
+      cam.focal-=.052*tuck;
+    }
+    cam.pitch=Math.max(-1.45,cam.pitch);
     if(work) {
       // Only move the view and arm rig. Keep the actual player in the same grid square.
       const k=work.align,angle=work.yaw-cam.yaw;
