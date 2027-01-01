@@ -398,14 +398,16 @@ globalThis.CardboardMaze = (() => {
           if (tiles[a] === 2 || tiles[b] === 2) {
             const door=step===2 ? (x<cx?8:2) : (z<cz?1:4);
             if (tiles[a]!==tiles[b] && (exits&door) && (step===2 ? z===cz : x===cx)) link(a,b);
-          } else if (start && ((step===32 && (x===6 && z>=4 || x===8 && z<4)) ||
+          } else if (start && ((step===32 && (x===6 && z>=4 || x===8 && z<=4)) ||
                      (step===2 && x===6 && (z===4 || z===0)))) {
             link(a,b);
           } else if (hall && first && step===32 && x===6 && z>cz) {
             link(a, b);
           } else if (!(start && step === 2 && (x === 4 || x === 6) && (z === 10 || z === 12))) {
             const preferred=(bias===1 && step===2) || (bias===2 && step===32);
-            edges.push([a,b,roll(100)+(preferred?57:0)]);
+            const weight=roll(100)+(preferred?57:0);
+            // Reserve the two sides of the first overpass for its lower bore.
+            if(!(start && step===2 && (z===6 && (x===4 || x===6) || z===8 && x===4))) edges.push([a,b,weight]);
           }
         }
       }
@@ -426,7 +428,38 @@ globalThis.CardboardMaze = (() => {
       for(let j=0;j<n;j++) tiles[edge+2*((first+j*3)%8)*stride]=1;
       if(stride===1 && bx===0 && bz===-1) tiles[edge+6]=1;
     }
-    return {x0, z0, tiles, room};
+    // Keep every original edge. A crossing adds a second, independent
+    // straight run through a node, with one full box for each approach.
+    const levels=[];
+    function weave(x,z,high) {
+      const i=x+16*z;
+      const bridge={x:x+x0,z:z+z0,high};
+      levels[i]={bridge,axis:0};
+      for(const d of [1,-1,16,-16]) {
+        tiles[i+d]=1;
+        levels[i+d]={bridge,axis:Math.abs(d)===1?1:2};
+      }
+    }
+    if(start) weave(6,6,2);
+    else {
+      const choices=[];
+      for(let z=2;z<=12;z+=2) for(let x=2;x<=12;x+=2) {
+        const i=x+16*z;
+        if(tiles[i]!==1 || tiles[i+1]!==tiles[i-1] || tiles[i+16]!==tiles[i-16] ||
+            tiles[i+1]+tiles[i+16]!==1) continue;
+        if([2,-2,32,-32].some(d=>tiles[i+d]!==1) || [15,-15,17,-17].some(d=>tiles[i+d])) continue;
+        choices.push([x,z]);
+      }
+      const count=1+(roll(4)===0?1:0);
+      const placed=[];
+      while(choices.length && placed.length<count) {
+        const [x,z]=choices.splice(roll(choices.length),1)[0];
+        if(placed.some(([a,b])=>Math.hypot(x-a,z-b)<6)) continue;
+        weave(x,z,1+roll(2));
+        placed.push([x,z]);
+      }
+    }
+    return {x0, z0, tiles, room, levels};
   }
 
   function cell(x, z) {
@@ -443,6 +476,10 @@ globalThis.CardboardMaze = (() => {
     return last.tiles[(x-last.x0) + (z-last.z0)*16];
   }
   const room=(x,z)=>cell(x,z)===2?last.room:null;
+  function terrain(x,z) {
+    cell(x,z);
+    return last.levels[(x-last.x0)+(z-last.z0)*16];
+  }
   // Distance to the nearest actual mouth, including the two jambs. The
   // same position always gives the same posture, even when backing out.
   function stance(x,z) {
@@ -458,7 +495,7 @@ globalThis.CardboardMaze = (() => {
     const t=Math.max(0,Math.min(1,(d-.18)/1.16));
     return t*t*(3-2*t);
   }
-  return {cell,reset,stance,get seed(){return worldSeed},room};
+  return {cell,reset,stance,terrain,get seed(){return worldSeed},room};
 })();
 
 </script>
@@ -500,9 +537,10 @@ globalThis.CardboardAudio = (() => {
     [[15.75,1.47,.96,1.36],[17.4,.7,1.04,1.2],[18.04,.77,.92,1.35],[18.9,.7,1.03,1.29]],
     [[20.78,1.18,.85,1.25],[22.08,.94,.96,1.36],[23.43,.88,.89,1.27],[21.5,1.47,.8,1.23]]
   ];
-  const peers=new Map();
+  const peers=new Map(),peerPanners=new Map();
   let street,outdoors,lastNoise,airIn=5,listenCooldown=0,requested=false;
   let cueId,cueMask=0,crawl=0,echoAt=0,nextEcho=0;
+  let ceiling,underpass=false,rampStart,flexed=false,nextFlex=0,nextScuff=0;
   const taps=[.815,1.756,2.717,3.664,4.646,5.641,6.553,7.708];
   const drags=[8.72,9.34,10.22,10.73,11.63,12.25];
   const pick=a=>a[Math.floor(Math.random()*a.length)];
@@ -525,6 +563,25 @@ globalThis.CardboardAudio = (() => {
     }
     return clip;
   }
+  function spatialSource(output=bus) {
+    const source=ctx.createPanner();
+    source.panningModel='HRTF';
+    source.connect(output);
+    return source;
+  }
+  // Distance is already mixed by the simulation. Keep the panner on a
+  // unit sphere so a sound directly overhead retains its intended gain.
+  function place(source,{pan,front,elevation=0,horizontal=1},offset=0) {
+    const rise=elevation+offset, range=Math.max(.08,horizontal);
+    const d=Math.hypot(range,rise),flat=range/d;
+    const set=(axis,v)=>{
+      if(source===space) axis.setTargetAtTime(v,ctx.currentTime,.057);
+      else axis.setValueAtTime(v,ctx.currentTime);
+    };
+    set(source.positionX,pan*flat);
+    set(source.positionY,rise/d);
+    set(source.positionZ,-front*flat);
+  }
   function start() {
     if(!ctx) {
       const Context=globalThis.AudioContext || globalThis.webkitAudioContext;
@@ -544,19 +601,16 @@ globalThis.CardboardAudio = (() => {
         rolloff.frequency.value=43;
         rolloff.Q.value=.7;
         bus.connect(rolloff).connect(ctx.destination);
-        space=ctx.createPanner();
-        space.panningModel='HRTF';
         occlusion=ctx.createBiquadFilter();
         occlusion.Q.value=.49;
-        space.connect(occlusion).connect(bus);
+        occlusion.connect(bus);
+        space=spatialSource(occlusion);
         airFilter=ctx.createBiquadFilter();
         airFilter.Q.value=.42;
         airBus=ctx.createGain();
         airBus.gain.value=0;
         airBus.connect(airFilter).connect(bus);
-        street=ctx.createPanner();
-        street.panningModel='HRTF';
-        street.connect(bus);
+        street=spatialSource();
       } catch {
         ctx?.close().catch(()=>{});
         ctx=null;
@@ -579,8 +633,8 @@ globalThis.CardboardAudio = (() => {
     gain.gain.setValueAtTime(level,end-Math.min(Math.max(soft,.055),(end-t)*.35));
     gain.gain.linearRampToValueAtTime(0,end);
     sample.connect(filter).connect(gain);
-    if(pan===street) gain.connect(street);
-    else if(pan===null) gain.connect(space);
+    if(pan===null) gain.connect(space);
+    else if(typeof pan==='object') gain.connect(pan);
     else {
       const position=ctx.createStereoPanner();
       position.pan.value=pan;
@@ -613,11 +667,54 @@ globalThis.CardboardAudio = (() => {
         1800+3100*level,animals,length/speed+call.gap,kind===2?.008:.038);
     }
   }
-  function tap(volume,pan,rate=1) {
+  function tap(volume,pan,rate=1,cutoff) {
     let take=pick(taps);
     if(take===lastTake) take=taps[(taps.indexOf(take)+3)%taps.length];
     lastTake=take;
-    play(take-.078,.337,volume*(.8+.28*Math.random()),rate*(.9+.2*Math.random()),pan);
+    play(take-.078,.337,volume*(.8+.28*Math.random()),rate*(.9+.2*Math.random()),pan,cutoff);
+  }
+  function terrainNoise(now,terrain,motion,quiet) {
+    const below=!!(terrain?.crossing && terrain.overhead);
+    const entered=below && !underpass;
+    underpass=below;
+    const moving=quiet && motion>.16 && listenCooldown<=0 && !requested;
+    // One chance per crossing, including a cooldown on a missed roll.
+    // A separate spatial source leaves the actual creature's bearing intact.
+    if(entered && moving && now>=nextScuff) {
+      nextScuff=now+32+Math.random()*31;
+      if(Math.random()<.32) {
+        ceiling??=spatialSource();
+        const side=Math.random()<.5?1:-1;
+        ceiling.positionX.setValueAtTime(side*.64,now);
+        ceiling.positionX.linearRampToValueAtTime(-side*.47,now+.68);
+        ceiling.positionY.setValueAtTime(.77,now);
+        ceiling.positionZ.setValueAtTime(-.25,now);
+        play(pick(drags),.45,.23,.58+.17*Math.random(),ceiling,1280,buffer,.04,.05);
+        nextEcho=Math.max(nextEcho,now+2.4);
+        nextDrag=Math.max(nextDrag,now+1.25);
+        nextPaper=Math.max(nextPaper,2);
+      }
+    }
+    // Wait for weight to transfer onto the sloping sheet. No flexes from
+    // idling on a slope, bobbing the camera or grazing the start of a ramp.
+    if(!terrain || Math.abs(terrain.grade)<.045) {
+      rampStart=terrain?.height;
+      flexed=false;
+      return;
+    }
+    rampStart??=terrain.height;
+    if(flexed || Math.abs(terrain.height-rampStart)<.12) return;
+    flexed=true;
+    if(!moving || terrain.crossing || now<nextFlex) return;
+    nextFlex=now+5+Math.random()*6;
+    if(Math.random()<.52) {
+      const climb=terrain.grade>0;
+      const offset=climb?pick([.48,.88,1.4]):pick([2.31,9.21,9.46]);
+      play(offset,.51,(climb?.38:.31)*motion,(climb?.74:.61)+.14*Math.random(),
+        Math.random()*.42-.21,climb?2500:1650,card,0,.048);
+      nextDrag=Math.max(nextDrag,now+.94);
+      nextPaper=Math.max(nextPaper,1.5);
+    }
   }
   function rustle(scene) {
     if(cueId!==scene?.serial) {cueId=scene?.serial;cueMask=0}
@@ -647,7 +744,7 @@ globalThis.CardboardAudio = (() => {
       if(once(4,age>2.86) && age<3.19) tap(.22*level,pan,.78);
     }
   }
-  function update(dt,motion,room,phase,stalker,others=[],scene,rush=0,stand=0) {
+  function update(dt,motion,room,phase,stalker,others=[],scene,rush=0,stand=0,terrain) {
     if(!ctx || muted || paused || ctx.state!=='running') return;
     const now=ctx.currentTime;
     if(stalker?.caught) {
@@ -660,6 +757,8 @@ globalThis.CardboardAudio = (() => {
     caught=false;
     atmosphere(now,room,motion,scene?.level||stalker?.level||0);
     rustle(scene);
+    const overhead=others.some(p=>p.elevation>.6 && p.horizontal<1.6);
+    terrainNoise(now,terrain,motion,!scene && !(stalker?.level>.2) && !echoAt && !overhead);
     if(scene || stalker?.level>.29) crawl=echoAt=0;
     else if(motion>.11) {
       crawl+=dt;
@@ -674,8 +773,10 @@ globalThis.CardboardAudio = (() => {
       }
     }
     const hand=Math.floor((phase+.42*(1-stand))/Math.PI);
-    if(lastHand!==undefined && hand!==lastHand && motion>.12)
-      tap((.51+.14*rush+.085*stand)*motion,hand%2?.2:-.2,1-.31*stand);
+    if(lastHand!==undefined && hand!==lastHand && motion>.12) {
+      const slope=Math.min(1,Math.max(-1,(terrain?.grade||0)*2.5));
+      tap((.51+.14*rush+.085*stand+.061*Math.abs(slope))*motion,hand%2?.2:-.2,1-.31*stand+.078*slope);
+    }
     lastHand=hand;
     if(motion>.48 && stand<.33 && now>nextDrag) {
       play(pick(drags),.45,(.29+.08*rush)*motion,.93+.18*Math.random()+.09*rush,Math.sin(phase)*.12,3200);
@@ -683,17 +784,22 @@ globalThis.CardboardAudio = (() => {
     }
     for(const p of others) {
       const stroke=Math.floor(p.phase/Math.PI);
-      if(peers.has(p.id) && peers.get(p.id)!==stroke && p.motion>.1)
-        tap(.36*p.level*p.motion,p.pan,.9-.22*(p.stand||0));
+      if(peers.has(p.id) && peers.get(p.id)!==stroke && p.motion>.1) {
+        let pan=p.pan;
+        if(Math.abs(p.elevation)>.05 && p.level>.04) {
+          if(!peerPanners.has(p.id)) peerPanners.set(p.id,spatialSource());
+          pan=peerPanners.get(p.id);
+          place(pan,p);
+        }
+        tap(.36*p.level*p.motion,pan,.9-.22*(p.stand||0),p.blocked?1380:5500);
+      }
       peers.set(p.id,stroke);
     }
     if(!stalker?.level) lastClaw=lastCall=undefined;
     else {
-      const {level,phase,pan,front,kind,call,age,blocked}=stalker;
+      const {level,phase,kind,call,age,blocked}=stalker;
       occlusion.frequency.setTargetAtTime(blocked?660+970*level:2150+4900*level,now,.105);
-      space.positionX.setTargetAtTime(pan,now,.057);
-      space.positionY.setTargetAtTime(kind===4?.36:kind===2?-.18:0,now,.057);
-      space.positionZ.setTargetAtTime(-front,now,.057);
+      place(space,stalker,kind===4?.36:kind===2?-.18:0);
       const claw=Math.floor(phase/[6.3,4.75,3.4,5.6,4.16][kind]);
       if(lastClaw!==undefined && lastClaw!==claw && level>.025 && Math.random()<.77) {
         const weight=[.54,.62,.32,.49,.43][kind]*level;
@@ -752,7 +858,12 @@ globalThis.CardboardAudio = (() => {
       }
     },
     listen(){if(listenCooldown<=0) requested=true},
-    reset(){lastNoise=undefined;requested=false;airIn=5;listenCooldown=0;peers.clear()},
+    reset(){
+      lastNoise=rampStart=undefined;
+      requested=underpass=flexed=false;
+      listenCooldown=nextFlex=nextScuff=0;
+      airIn=5;peers.clear();
+    },
     pullTape(second){play(second?12.41:12.22,.72,.44,1.47,second?.17:-.14,4700,voices)},
     mute(value){muted=value;sync()},
     pause(value){paused=value;sync()}
@@ -1051,6 +1162,33 @@ globalThis.makeMaterials = function (gl) {
     c.globalAlpha=.46;
     c.drawImage(kraft.canvas,0,0);
     for(let i=0;i<N;i+=5) box(c,'#190f0c77',i,0,2,N);
+    store(c);
+  }
+  // The climb has polished the liner in two tracks. On some sheets,
+  // grease from the pads has dragged back a little way down the slope.
+  m.scuffed=layers.length;
+  for(let n=0;n<3;n++) {
+    const c=paper();
+    for(const side of [-1,1]) {
+      c.save();
+      c.translate(256+side*(91+rnd()*54),64+rnd()*39);
+      c.rotate((rnd()-.5)*.24);
+      for(let j=0;j<90;j++) {
+        const x=(rnd()+rnd()-1)*74,y=rnd()*129;
+        line(c,[[x,y],[x+3*rnd(),y+10+rnd()*40]],rnd()<.6?'#32180730':'#f8dfba57',.4+rnd()**3*2);
+      }
+      if(side===1-n || n===1) {
+        const pads=[[-19,-19,6,9],[-6,-28,6,10],[7,-31,6,10],[20,-25,6,11],
+          [32,0,8,11],[11,12,16,19],[-9,9,13,16]];
+        for(const [x,y,w,h] of pads) {
+          for(let j=0;j<70;j++) {
+            const a=x*side+(rnd()+rnd()-1)*w,b=y+(rnd()-.5)*h;
+            line(c,[[a,b],[a+side*rnd()*4,b+3+rnd()**2*31]],'#361b0918',rnd()*1.8);
+          }
+        }
+      }
+      c.restore();
+    }
     store(c);
   }
   gl.bindTexture(gl.TEXTURE_2D_ARRAY,gl.createTexture());
@@ -1808,7 +1946,8 @@ const nextCreature=(()=>{
   };
 })();
 // A sightline down a straight run, with a solid inside corner to hide behind.
-globalThis.findBlindBend=function(p,free) {
+globalThis.findBlindBend=function(p,free,world,walkOut=false) {
+  const sloped=(x,z)=>world?.cross?.(x,z) || world?.slope?.(x,z);
   const u=Math.sin(p.yaw),v=-Math.cos(p.yaw);
   const dx=Math.abs(u)>Math.abs(v)?Math.sign(u):0,dz=dx?0:Math.sign(v);
   if(Math.max(Math.abs(u),Math.abs(v))<.91 || Math.abs(p.pitch)>.65) return null;
@@ -1816,11 +1955,13 @@ globalThis.findBlindBend=function(p,free) {
   for(let i=0;i<=6;i++) {
     const cx=px+dx*i,cz=pz+dz*i;
     if(CardboardMaze.cell(cx,cz)!==1) break;
-    if(i<3 || Math.hypot(p.x-cx,p.z-cz)<2.9) continue;
+    if(i<3 || Math.hypot(p.x-cx,p.z-cz)<2.9 || sloped(cx,cz)) continue;
+    if(walkOut && sloped(cx-dx,cz-dz)) continue;
+    if(world?.visible && !world.visible(p,{x:cx,z:cz,lane:0})) continue;
     for(const sign of [-1,1]) {
       const sx=-dz*sign,sz=dx*sign;
       if(CardboardMaze.cell(cx+sx,cz+sz)!==1 || CardboardMaze.cell(cx+sx-dx,cz+sz-dz)) continue;
-      if(!free(cx+sx*1.35,cz+sz*1.35)) continue;
+      if(sloped(cx+sx,cz+sz) || !free(cx+sx*1.35,cz+sz*1.35)) continue;
       return {cx,cz,sx,sz,fx:-dx,fz:-dz};
     }
   }
@@ -1868,7 +2009,7 @@ globalThis.makeHunt = function (world,kind=nextCreature(),random=Math.random,ela
       s.release=s.elapsed;
     const lean=ease(Math.min(s.elapsed,s.release??Infinity)/.68)*(1-ease((s.elapsed-(s.release??s.elapsed))/.26));
     const side=1.29-.99*lean;
-    const pose={kind,x:s.cx+s.sx*side,z:s.cz+s.sz*side,yaw:Math.atan2(s.fx,-s.fz),
+    const pose={kind,x:s.cx+s.sx*side,z:s.cz+s.sz*side,lane:0,yaw:Math.atan2(s.fx,-s.fz),
       peek:true,sx:s.sx,sz:s.sz,stare:lean,phase:0,age:s.elapsed,level:.24*lean,caught:false};
     const angle=bearing(p,pose)-p.yaw;
     pose.pan=Math.sin(angle);pose.front=Math.cos(angle);
@@ -1880,18 +2021,32 @@ globalThis.makeHunt = function (world,kind=nextCreature(),random=Math.random,ela
     }
     return pose;
   }
+  function move(x,z) {
+    const lane=world.lane?.(x,z,hunter.x,hunter.z,hunter.lane) ?? 0;
+    if(!free(x,z,.161,hunter.lane||lane)) return false;
+    hunter.x=x;hunter.z=z;hunter.lane=lane;
+    return true;
+  }
   // Retrace an already clear line so even an extremely quick feint
   // cannot cut a corner or pass through a cardboard set.
   function rush(dt,p) {
     const f=feint;
     const retreat=f.wait!=null;
-    if(!retreat && (dist(p,hunter)<1.24 || f.travel>=f.length)) f.wait=.07+random()*.13;
+    if(!retreat && (dist(p,hunter)<1.24 || f.travel>=f.length-.00001)) f.wait=.07+random()*.13;
     let step=0;
     if(f.wait==null) step=Math.min(f.length-f.travel,dt*f.speed,Math.max(0,dist(p,hunter)-1.12));
     else if((f.wait-=dt)<=0) step=-Math.min(f.travel,dt*f.speed*1.23);
-    f.travel+=step;
-    hunter.x=f.x+f.dx*f.travel;hunter.z=f.z+f.dz*f.travel;
-    hunter.phase+=step*7.75;
+    const parts=Math.ceil(Math.abs(step)/.025);
+    for(let i=0;i<parts;i++) {
+      const travel=f.travel+step/parts;
+      if(!move(f.x+f.dx*travel,f.z+f.dz*travel)) {
+        f.wait=0;
+        if(retreat) f.travel=0;
+        break;
+      }
+      f.travel=travel;
+      hunter.phase+=step/parts*7.75;
+    }
     hunter.yaw=Math.atan2(f.dx,-f.dz);
     hunter.action=f.wait==null?'rush':'withdraw';
     hunter.grip=contact=0;
@@ -1909,6 +2064,7 @@ globalThis.makeHunt = function (world,kind=nextCreature(),random=Math.random,ela
 
   // Use the same clearance as the player, including the cutouts in each room.
   function open(a,b) {
+    if(world.trace) return world.trace(a,b);
     const length=dist(a,b), steps=Math.ceil(length/(length<4 ? .016 : .08));
     let x=a.x, z=a.z;
     for(let i=1;i<=steps;i++) {
@@ -1924,7 +2080,7 @@ globalThis.makeHunt = function (world,kind=nextCreature(),random=Math.random,ela
   // Between props, find a short 10 cm path back to either axis if necessary.
   function anchor(p) {
     const x=Math.round(p.x), z=Math.round(p.z), room=CardboardMaze.room(x,z);
-    if(!room) return {x,z,d:Math.hypot(x-p.x,z-p.z)};
+    if(!room) return {x,z,lane:p.lane||0,d:Math.hypot(x-p.x,z-p.z)};
     const queue=[{x:p.x,z:p.z,d:0}], visited=new Set([0]);
     for(let i=0;i<queue.length;i++) {
       const q=queue[i];
@@ -1948,15 +2104,16 @@ globalThis.makeHunt = function (world,kind=nextCreature(),random=Math.random,ela
 
   // Search outwards from the player. Each visited tile points back along a
   // valid path to them. On the first search pick an entrance outside the view.
+  const keyOf=(x,z,lane=0)=>x+','+z+','+lane;
   function route(p) {
     const start=anchor(p), end=hunter && anchor(hunter);
     if(!start || (hunter && !end)) return null;
-    const queue=[start], visited=new Set([start.x+','+start.z]);
+    const queue=[start], visited=new Set([keyOf(start.x,start.z,start.lane)]);
     let spawn=null, best=-Infinity;
     for(let i=0;i<queue.length && i<1200;i++) {
       const node=queue[i];
       if(hunter) {
-        if(node.x===end.x && node.z===end.z) {
+        if(node.x===end.x && node.z===end.z && (node.lane||0)===(end.lane||0)) {
           // Reverse the hunter's local approach to join both parts of the path.
           let path=node;
           for(let q=end.next;q?.next;q=q.next) {
@@ -1974,13 +2131,17 @@ globalThis.makeHunt = function (world,kind=nextCreature(),random=Math.random,ela
           spawn=node;
         }
       }
-      for(const [dx,dz] of dirs) {
-        const x=node.x+dx, z=node.z+dz, key=x+','+z;
+      // The two decks share a map coordinate but never an edge.
+      const links=world.links?.(node.x,node.z,node.lane||0) ??
+        dirs.map(([dx,dz])=>({x:node.x+dx,z:node.z+dz}));
+      for(const {x,z,lane=0} of links) {
+        const key=keyOf(x,z,lane);
+        if(visited.has(key)) continue;
         const room=CardboardMaze.room(x,z);
         if(room && x!==room.x && z!==room.z) continue;
-        if(visited.has(key) || !free(x,z) || !free(x-dx/2,z-dz/2)) continue;
+        if(!free(x,z) || !free((x+node.x)/2,(z+node.z)/2)) continue;
         visited.add(key);
-        queue.push({x,z,d:node.d+1,next:node});
+        queue.push({x,z,lane,d:node.d+1,next:node});
       }
     }
     return spawn;
@@ -1988,6 +2149,7 @@ globalThis.makeHunt = function (world,kind=nextCreature(),random=Math.random,ela
 
   // A narrow gap can admit a sight line even when a body won't fit.
   function behindWall(a,b) {
+    if(world.visible) return !world.visible(a,b);
     const steps=Math.ceil(dist(a,b)*12);
     let solid=0;
     for(let i=1;i<steps;i++) {
@@ -2027,7 +2189,7 @@ globalThis.makeHunt = function (world,kind=nextCreature(),random=Math.random,ela
       if(audible) {
         alertUntil=time+2.7+sound.power*5.2;
         if(eligible && time>=firstSight && hunter) {
-          lure={x:sound.x,z:sound.z,motion:0};
+          lure={x:sound.x,z:sound.z,lane:sound.lane||0,motion:0};
           nextCall=age+.42;
           freeze=0;ambush=0;
         } else nextSound=Math.min(nextSound,time+1.4+random()*1.75);
@@ -2037,7 +2199,7 @@ globalThis.makeHunt = function (world,kind=nextCreature(),random=Math.random,ela
     if(peek) return glance(dt,p);
     if(!hunter && time<firstSight+16 && time>=nextBend) {
       nextBend=time+.25;
-      const bend=findBlindBend(p,free);
+      const bend=findBlindBend(p,free,world);
       if(bend && random()<.72) {
         peek={...bend,elapsed:0,hold:1.04+random()*1.23};
         return glance(dt,p);
@@ -2055,7 +2217,7 @@ globalThis.makeHunt = function (world,kind=nextCreature(),random=Math.random,ela
       if(planIn>0) return null;
       const start=route(p);
       if(!start) { planIn=.5; return null }
-      hunter={kind,x:start.x,z:start.z,yaw:bearing(start,start.next),phase:0,level:0,caught:false};
+      hunter={kind,x:start.x,z:start.z,lane:start.lane,yaw:bearing(start,start.next),phase:0,level:0,caught:false};
     }
     if(hunter.caught) return hunter;
     age+=dt;
@@ -2066,12 +2228,12 @@ globalThis.makeHunt = function (world,kind=nextCreature(),random=Math.random,ela
       hunter.call=soundAt(age);
       nextCall=age+[4.6,3.8,2.95,4.7,3.9][kind]+random()**2*5.7;
     }
-    if(lure && (time> alertUntil || dist(lure,hunter)<.28 || (dist(hunter,p)<1.25 && open(hunter,p)))) {
+    if(lure && (time> alertUntil || (dist(lure,hunter)<.28 && open(hunter,lure)) || (dist(hunter,p)<1.25 && open(hunter,p)))) {
       lure=null;target=null;clear=false;planIn=0;
     }
     const goal=lure||p;
     if((planIn<=0 && (!target || p.motion>.01 || range>5.4-age*.11+.08 || age>=24)) ||
-        (!clear && target && dist(hunter,target)<.07)) plan(goal);
+        (clear ? !open(hunter,goal) : target && dist(hunter,target)<.07)) plan(goal);
     if(clear) { target=goal; range=dist(hunter,goal) }
     if(!target) return hunter;
 
@@ -2079,8 +2241,8 @@ globalThis.makeHunt = function (world,kind=nextCreature(),random=Math.random,ela
     const gaze=Math.cos(angle)*Math.cos(p.pitch);
     hunter.pan=Math.sin(angle);
     hunter.front=Math.cos(angle);
-    hunter.seen=!lure && clear && gaze>.64 && range<11;
-    if(age>=nextFeint && hunter.seen && range>2.65 && range<7.6 && open(hunter,p)) {
+    hunter.seen=!lure && clear && gaze>.64 && range<11 && !behindWall(p,hunter);
+    if(age>=nextFeint && hunter.seen && range>2.65 && range<7.6) {
       feint={x:hunter.x,z:hunter.z,dx:(p.x-hunter.x)/range,dz:(p.z-hunter.z)/range,
         length:range-1.17,travel:0,speed:7.8+random()*3.7};
       hunter.call=soundAt(age,1.08);
@@ -2091,7 +2253,7 @@ globalThis.makeHunt = function (world,kind=nextCreature(),random=Math.random,ela
     cooldown-=dt;
     const staredAt=hunter.seen && gaze>.93 && range<5;
     const exposed=staredAt || group?.some(q=>q!==p && dist(q,hunter)<5 &&
-        Math.cos(bearing(q,hunter)-q.yaw)*Math.cos(q.pitch)>.93 && open(hunter,q));
+        Math.cos(bearing(q,hunter)-q.yaw)*Math.cos(q.pitch)>.93 && !behindWall(q,hunter));
     const stare=hunter.stare||0;
     hunter.stare=stare+((exposed?1:0)-stare)*(1-Math.exp(-dt*(exposed?13:1.55)));
     if(cooldown<=0 && exposed) {
@@ -2155,14 +2317,22 @@ globalThis.makeHunt = function (world,kind=nextCreature(),random=Math.random,ela
     const parts=Math.ceil(Math.abs(step)/.025);
     for(let i=0;i<parts;i++) {
       const x=hunter.x+Math.sin(heading)*step/parts, z=hunter.z-Math.cos(heading)*step/parts;
-      if(!free(x,z)) { planIn=0; break }
-      hunter.x=x; hunter.z=z;
+      if(!move(x,z)) { planIn=0; break }
       hunter.phase+=Math.abs(step/parts)*2*Math.PI/.81;
       range-=step/parts;
     }
 
     const ear=lure?dist(p,hunter):range;
-    const volume=(clear?1:.76)/(1+.09*ear+.034*ear*ear);
+    let volume=(clear?1:.76)/(1+.09*ear+.034*ear*ear);
+    // At an overpass a long detour can separate two bodies only a sheet
+    // of cardboard apart. Let some of the nearby sound travel through it.
+    if(!clear && world.floor) {
+      const dy=world.floor(hunter.x,hunter.z,hunter.lane)-world.floor(p.x,p.z,p.lane);
+      if(dy) {
+        const d=Math.hypot(hunter.x-p.x,dy,hunter.z-p.z);
+        volume=Math.max(volume,.36*Math.min(1,2*Math.abs(dy))/(1+.24*d+.064*d*d));
+      }
+    }
     hunter.level+=(volume-hunter.level)*(1-Math.exp(-5*dt))*Math.min(1,age/1.7);
     const touching=!lure && !stalking && clear && range<.61 && open(hunter,p);
     contact=touching ? contact+dt : 0;
@@ -2182,7 +2352,8 @@ globalThis.makeEncounters=function(seed,world) {
   let rng=(seed^Math.imul(seed,0x7654321)^0x4ab79c3)>>>0;
   const roll=()=>((rng=Math.imul(rng,1664525)+1013904223>>>0)/4294967296);
   const distance=(p,x,z)=>Math.hypot(p.x-x,p.z-z);
-  const tunnel=(x,z)=>CardboardMaze.cell(x,z)===1;
+  // Wall imprints and cutout figures use the level tunnel mesh.
+  const tunnel=(x,z)=>CardboardMaze.cell(x,z)===1 && !world?.cross?.(x,z) && !world?.slope?.(x,z);
   const still=new Map();
   let next=47+roll()*83;
   // Select an intact sheet in the near field. An observer at rest hears
@@ -2267,7 +2438,7 @@ globalThis.makeEncounters=function(seed,world) {
       } else {
         const chance=roll();
         if(chance<.36 && last!=='double') {
-          const bend=findBlindBend(p,(x,z)=>CardboardMaze.cell(Math.round(x),Math.round(z))===1);
+          const bend=findBlindBend(p,(x,z)=>tunnel(Math.round(x),Math.round(z)),world,true);
           if(bend) spot={...bend,type:'double',id:players[Math.floor(roll()*players.length)].id||1};
         }
         if(!spot && chance<.71 && last!=='seam') spot=alcove(p);
@@ -2316,7 +2487,7 @@ globalThis.encounterPose=function(scene) {
 </script>
   <script>
 globalThis.makeWorld = function (m) {
-  const {cell:base,room} = CardboardMaze;
+  const {cell:base,room,terrain} = CardboardMaze;
   const dirs = [[0,-1],[1,0],[0,1],[-1,0]];
   const H=.82;
   const cache = new Map(), marks = new Map(), lids=new Map(),walls=new WeakMap();
@@ -2333,7 +2504,7 @@ globalThis.makeWorld = function (m) {
   // crawler to reach each one, even if two clients arrive together.
   function supply(x,z) {
     const key=keyOf(x,z);
-    if(taken.has(key) || base(x,z)!==1) return;
+    if(taken.has(key) || base(x,z)!==1 || terrain(x,z)) return;
     // At most one roll per 12 m square, with a margin between neighbours.
     // Try several fixed candidates so a solid tile cannot hide the roll.
     const bx=Math.floor((x+6)/12)*12,bz=Math.floor((z+6)/12)*12;
@@ -2342,7 +2513,7 @@ globalThis.makeWorld = function (m) {
     if(bx || bz) {
       for(let i=0;i<6;i++) {
         sx=bx+Math.floor(rnd()*8)-4;sz=bz+Math.floor(rnd()*8)-4;
-        if(Math.hypot(sx,sz+4)>8 && base(sx,sz)===1) break;
+        if(Math.hypot(sx,sz+4)>8 && base(sx,sz)===1 && !terrain(sx,sz)) break;
         if(i===5) return;
       }
     }
@@ -2364,6 +2535,78 @@ globalThis.makeWorld = function (m) {
       {half:.146,bottom:.189,top:.46,span:.216,rows:[.394,.256]};
   }
   const cell=(x,z)=>base(x,z)||(cuts.get(keyOf(x,z))?.mode==='open'?1:0);
+  // Only the central box has two floors at the same XZ. Remember which
+  // mouth we came through even if we turn around or walk backwards.
+  function cross(x,z) {
+    const tile=terrain(Math.round(x),Math.round(z));
+    return tile?.axis===0?tile.bridge:null;
+  }
+  const slope=(x,z)=>terrain(Math.round(x),Math.round(z))?.axis||0;
+  function lane(x,z,px,pz,previous=0) {
+    const c=cross(x,z);
+    if(!c) return 0;
+    if(previous && Math.round(px)===c.x && Math.round(pz)===c.z) return previous;
+    return Math.abs(px-c.x)>Math.abs(pz-c.z)?1:2;
+  }
+  function elevation(c,axis,x,z) {
+    const along=axis===1?x-c.x:z-c.z;
+    return (axis===c.high?.5:-.5)*Math.max(0,Math.min(1,1.5-Math.abs(along)));
+  }
+  function floor(x,z,level=0) {
+    const tile=terrain(Math.round(x),Math.round(z));
+    return tile?elevation(tile.bridge,tile.axis||level||tile.bridge.high,x,z):0;
+  }
+  const flat=Object.assign(()=>0,{flat:true});
+  // Pick a continuous surface for the whole body. A foot behind the
+  // shoulders can still be on the incline when the head has cleared it.
+  function profile(x,z,level=0) {
+    let best=Infinity,bridge,axis;
+    for(let i=2*Math.ceil((x-3.5)/2);i<=x+3.5;i+=2)
+      for(let j=2*Math.ceil((z-3.5)/2);j<=z+3.5;j+=2) {
+        const c=cross(i,j);
+        if(!c) continue;
+        const a=Math.abs(i-x),b=Math.abs(j-z);
+        if(Math.min(a,b)>.94 || a+b>=best) continue;
+        best=a+b;bridge=c;
+        axis=a<=.5 && b<=.5?level||c.high:a>b?1:2;
+      }
+    if(!bridge) return flat;
+    return (u,v)=>elevation(bridge,axis,u,v);
+  }
+  const nodeKey=(x,z,level)=>level?x+','+z+','+level:keyOf(x,z);
+  function links(x,z,level=0) {
+    const result=[];
+    for(const [a,b] of dirs) {
+      const axis=a?1:2;
+      if((level && axis!==level) || !cell(x+a,z+b)) continue;
+      result.push({x:x+a,z:z+b,lane:cross(x+a,z+b)?axis:0});
+    }
+    return result;
+  }
+  // Walk and sight both follow the entry axis. A ray can also run into
+  // the rising floor or the underside of a descending box.
+  function sweep(a,b,radius,sight) {
+    const dx=b.x-a.x,dz=b.z-a.z;
+    const n=Math.max(1,Math.ceil(Math.hypot(dx,dz)/(sight?.04:.03)));
+    const eye=p=>floor(p.x,p.z,p.lane)+.31+1.235*CardboardMaze.stance(p.x,p.z);
+    const y=sight?eye(a):0,dy=sight?eye(b)-y:0;
+    let x=a.x,z=a.z,level=a.lane||0;
+    for(let i=1;i<=n;i++) {
+      const u=i===n?b.x:a.x+dx*i/n,v=i===n?b.z:a.z+dz*i/n;
+      const next=lane(u,v,x,z,level);
+      if(!free(u,v,radius,level||next)) return false;
+      if(!sight && u!==x && v!==z && (!free(x,v,radius,level||next) || !free(u,z,radius,level||next))) return false;
+      if(sight) {
+        const h=y+dy*i/n-floor(u,v,next);
+        const r=room(Math.round(u),Math.round(v));
+        if(h<.016 || h>(r?height(r):.78)) return false;
+      }
+      level=next;x=u;z=v;
+    }
+    return !level || level===(b.lane||level);
+  }
+  const trace=(a,b,radius=.161)=>sweep(a,b,radius,false);
+  const visible=(a,b)=>sweep(a,b,.024,true);
   function invalidate(x,z) {
     topology++;
     for(const [a,b] of [[0,0],...dirs]) {
@@ -2376,10 +2619,10 @@ globalThis.makeWorld = function (m) {
     const u=Math.sin(p.yaw),v=-Math.cos(p.yaw);
     if(Math.abs(p.pitch)>.62) return;
     const a=Math.round(p.x),b=Math.round(p.z);
-    if(base(a,b)!==1) return;
+    if(base(a,b)!==1 || terrain(a,b)) return;
     const dx=Math.abs(u)>Math.abs(v)?Math.sign(u):0,dz=dx?0:Math.sign(v);
     const x=a+dx,z=b+dz;
-    if(base(x,z)||base(x+dx,z+dz)!==1||base(x+dz,z+dx)||base(x-dz,z-dx)) return;
+    if(base(x,z)||base(x+dx,z+dz)!==1||terrain(x+dx,z+dz)||base(x+dz,z+dx)||base(x-dz,z-dx)) return;
     const d=((a+.5*dx-p.x)*dx+(b+.5*dz-p.z)*dz)/(u*dx+v*dz);
     if(d>.88 || Math.abs((p.x+d*u-a)*dz+(p.z+d*v-b)*dx)>.39) return;
     const id=keyOf(x,z);
@@ -2681,7 +2924,7 @@ globalThis.makeWorld = function (m) {
   function route(p) {
     const dest=destination(Math.min(2,progress));
     const px=Math.round(p.x),pz=Math.round(p.z),r=room(px,pz);
-    const key=keyOf(px,pz);
+    const key=nodeKey(px,pz,p.lane||cross(px,pz)?.high);
     const anchor=r && px!==r.x && pz!==r.z?keyOf(r.x,r.z):key;
     if(!field || topology!==routeVersion || field.dest!==dest || !field.contains(px,pz)) {
       const start={x:dest.x,z:dest.z,d:0};
@@ -2695,12 +2938,12 @@ globalThis.makeWorld = function (m) {
     let budget=512;
     while(field.index<queue.length && !seen.has(anchor) && budget-->0 && queue.length<48000) {
       const q=queue[field.index++];
-      for(const [a,b] of dirs) {
-        const x=q.x+a,z=q.z+b,id=keyOf(x,z);
-        if(!field.contains(x,z)||seen.has(id)||!cell(x,z)) continue;
+      for(const {x,z,lane} of links(q.x,q.z,q.lane)) {
+        const id=nodeKey(x,z,lane);
+        if(!field.contains(x,z)||seen.has(id)) continue;
         const r=room(x,z);
         if(r && x!==r.x && z!==r.z) continue;
-        const n={x,z,next:q,d:q.d+1};
+        const n={x,z,lane,next:q,d:q.d+1};
         seen.set(id,n);queue.push(n);
       }
     }
@@ -2721,7 +2964,7 @@ globalThis.makeWorld = function (m) {
     }
     const d=n.d;
     if(n.next) n=n.next;
-    return {x:n.x,z:n.z,d};
+    return {x:n.x,z:n.z,lane:n.lane||0,d};
   }
   function atCord(p) {
     if(progress<3) return false;
@@ -2821,13 +3064,13 @@ globalThis.makeWorld = function (m) {
     const side=(p,s)=>p.map((v,i)=>v+across[i]*s);
     quad(side(a,-1),side(a,1),side(b,1),side(b,-1),material,shade);
   }
-  function lid(x,z,vertical,rnd) {
+  function lid(x,z,vertical,rnd,skylight=false) {
     const along=vertical?z:x;
     const gap=(along+1)%3===0;
     const p=(u,v,h)=>vertical?[x+u,H-h,z+v]:[x+v,H-h,z+u];
     horizontal(x,H,z,1,1,m.worn,.33);
     // Two opposing flaps meet imperfectly above the player's head.
-    const seam=(rnd()-.5)*.51;
+    const seam=skylight?-.09:(rnd()-.5)*.51;
     for (const sign of [-1,1]) {
       const start=.5*sign, end=seam+sign*.007;
       const near=gap?.435:.497, far=-.498;
@@ -2844,6 +3087,16 @@ globalThis.makeWorld = function (m) {
         const t=.14+.67*rnd();
         tape(mix(mix(a,b,t),mix(d,c,t),.11),mix(mix(a,b,t),mix(d,c,t+.04),.91),
           vertical?[0,0,.026]:[.026,0,0]);
+      }
+    }
+    if(skylight) {
+      // The seam has pulled apart over the weight-bearing joint.
+      quad(p(-.116,-.36,.006),p(-.036,-.32,.006),p(-.043,.327,.006),p(-.115,.384,.006),m.sun);
+      let a=p(-.104,-.245,.062);
+      for(let j=1;j<=7;j++) {
+        const b=p(-.104+.019*Math.sin(j),-.245+.017*j,.07+.022*j);
+        tape(a,b,vertical?[0,0,.017]:[.017,0,0],.93);
+        a=b;
       }
     }
     if(gap) {
@@ -3078,10 +3331,126 @@ globalThis.makeWorld = function (m) {
     CardboardSets.build(r,{quad,horizontal,panel,m,visitor:changed.get(r.id)});
     if(progress===3 && r.id===destination(2).id) cord(r);
   }
+  const bridgeZone=(c,axis)=>[c.x,c.z,axis===c.high?-1:-2,axis===2?0:-1];
+  // Both liners share one torn outline. There is real space between
+  // the faces, so a crawling silhouette can interrupt the light below.
+  function splitDeck(c,top) {
+    const rnd=random(c.x+93,c.z-54);
+    const pulp=random(c.x-19,c.z+211);
+    const p=(u,v,h=0)=>c.high===2?[c.x+u,h,c.z+v]:[c.x+v,h,c.z+u];
+    const face=top?0:H,depth=1-H;
+    const strip=(a,b,d,e,mat,tone)=>quad(p(a,d,face),p(b,d,face),p(b,e,face),p(a,e,face),
+      mat,tone,b+.5,e+.5,a+.5,d+.5);
+    for(const sign of [-1,1]) {
+      const mat=top?(sign<0?m.worn:m.cutout):m.crushed;
+      const end=sign*.5;
+      const tone=top?1.06:.86;
+      strip(-.5,-.35,0,end,mat,tone);
+      strip(.35,.5,0,end,mat,tone);
+      const count=82;
+      let a,prevFray,prevRim,prevCore;
+      const phase=rnd()*6,skew=(rnd()-.5)*.1;
+      for(let i=0;i<=count;i++) {
+        const t=i/count,u=.7*(t-.5);
+        const width=Math.sin(Math.PI*t)**.54;
+        const v=width*(.014*Math.sin(t*21)+sign*(.079+skew*(t-.5)+.011*Math.sin(t*32+phase)+.014*(rnd()-.5)));
+        const b=p(u,v,face);
+        const depthSign=top?1:-1;
+        const curl=width*(.008+.017*pulp()**2);
+        const rim=p(u,v+sign*curl,face+depthSign*(.001+.004*pulp()));
+        const fray=p(u,v-sign*(.002+.008*pulp())*width,face+depthSign*(.001+.005*pulp()));
+        const core=p(u,v+sign*.003,face-depthSign*(.009+.013*pulp()));
+        if(i) {
+          const x=u-.7/count;
+          quad(a,b,p(u,end,face),p(x,end,face),mat,tone,u+.5,end+.5,x+.5,v+.5);
+          quad(prevRim,rim,fray,prevFray,m.worn,1.27+.54*pulp(),.023,.035);
+          quad(prevFray,fray,core,prevCore,m.edge,1.7,.066,.094);
+          if(pulp()<.67) {
+            const tip=p(u-.006*pulp(),v-sign*width*(.01+.017*pulp()),face+depthSign*(pulp()-.42)*.027);
+            quad(fray,mix(fray,prevFray,.11+.32*pulp()),tip,tip,m.plain,1.89,.008,.02);
+          }
+          if(top) {
+            const low=q=>[q[0],-depth,q[2]];
+            quad(a,b,low(b),low(a),m.flutes,1.03,u*3,1,x*3,0);
+            for(const h of [.043,.108,.146]) {
+              const layer=q=>[q[0],-h,q[2]-sign*.004*width];
+              edge(layer(a),layer(b),[0,-.005,0],1.37);
+            }
+          }
+        }
+        a=b;prevRim=rim;prevFray=fray;prevCore=core;
+      }
+      const s=top?1:-1;
+      const start=p(-.479,.369*sign,face+s*.002),b=p(.476,.348*sign,face+s*.003);
+      const d=p(-.468,.307*sign,face+s*.012),e=p(.477,.288*sign,face+s*.016);
+      quad(start,b,e,d,m.flap,1.01,1,.072);
+      edge(d,e,[0,-s*.014,0],1.12);
+      tape(p(.404*sign,.14*sign,face+s*.002),p(.385*sign,.443*sign,face+s*.022),
+        c.high===2?[.024,0,0]:[0,0,.024],.93);
+    }
+  }
+  // Overlapping crushed sheets make a ramp, with raised folded edges
+  // and a few strips of packing tape pulled tight across each seam.
+  function incline(p,vertical,rnd) {
+    const across=vertical?[.019,0,0]:[0,0,.019];
+    const print=rnd()<.7?Math.floor(rnd()*3):-1;
+    for(let i=0;i<3;i++) {
+      const v=-.45+i*.304+rnd()*.043,skew=(rnd()-.5)*.084;
+      const a=p(-.47,v,.008),b=p(.48,v+skew,.01);
+      const d=p(-.472,v+.266,.001),e=p(.482,v+.276+skew,.001);
+      const mat=i===print?m.scuffed+Math.floor(rnd()*3):[m.cutout,m.plain,m.worn,m.crushed][Math.floor(rnd()*4)];
+      const start=i===print?0:.65*rnd();
+      quad(a,b,e,d,mat,.92+rnd()*.23,1,start+.31,0,start);
+      edge(a,b,[0,-.008,0],1.23);
+      const x=(i%2?1:-1)*(.228+rnd()*.139);
+      tape(p(x,v-.05,.009),p(x+.017,v+skew+.114,.017),across,1.06);
+      if(i===1) {
+        let last=p(-x,v-.088,.008);
+        for(let j=1;j<=7;j++) {
+          const t=j/7;
+          const tip=p(-x+.024*t,v-.088+.164*t,.012+.042*t**3);
+          tape(last,tip,across,1.27);
+          last=tip;
+        }
+      }
+    }
+    for(const sign of [-1,1]) {
+      const u=sign*.395;
+      const a=p(u,-.49,.004),b=p(u,.49,.005);
+      const c=p(u+sign*.026,.48,.045),d=p(u+sign*.03,-.48,.059);
+      quad(a,b,c,d,m.crushed,.94,1,.11);
+      edge(c,d,[0,-.008,0],1.33);
+      quad(c,d,p(.497*sign,-.48,.026),p(.497*sign,.48,.022),m.worn,.72,1,.15);
+    }
+  }
+  function stackedBox(x,z,tile,rnd) {
+    const c=tile.bridge,ranges=[];
+    for(const axis of (tile.axis?[tile.axis]:[c.high,3-c.high])) {
+      const start=mesh.length,vertical=axis===2,top=axis===c.high;
+      const p=(u,v,h)=>vertical?[x+u,h,z+v]:[x+v,h,z+u];
+      zone=bridgeZone(c,axis);
+      if(!tile.axis && top) splitDeck(c,true);
+      else horizontal(x,0,z,1,1,m.crushed,.94);
+      const ceiling=mesh.length;
+      if(!tile.axis && !top) splitDeck(c,false);
+      else lid(x,z,vertical,rnd,!tile.axis);
+      ranges[axis]=[ceiling,mesh.length];
+      for(const sign of [-1,1]) {
+        tunnelWall(x,z,vertical?sign:0,vertical?0:sign,m.used+Math.floor(rnd()*9),rnd);
+      }
+      const dx=vertical?0:1,dz=vertical?1:0;
+      lintel(x+dx*.5,z+dz*.5,dx,dz,rnd,false);
+      if(tile.axis) incline(p,vertical,rnd);
+      for(let i=start;i<mesh.length;i+=11) mesh[i+1]+=elevation(c,axis,mesh[i],mesh[i+2]);
+    }
+    lids.set(keyOf(x,z),{ranges,tile});
+  }
   function smallBox(x,z,ranges) {
     const gap=cuts.get(keyOf(x,z));
     if(gap) return passage(gap);
     const rnd=random(x,z), vertical=cell(x,z-1)||cell(x,z+1);
+    const tile=terrain(x,z);
+    if(tile) return stackedBox(x,z,tile,rnd);
     zone=[x,z,0,vertical?0:-1];
     horizontal(x,0,z,1,1,[m.cutout,m.crushed,m.worn,m.plain][Math.floor(rnd()*4)],.83+.24*rnd());
       const start=mesh.length;
@@ -3160,9 +3529,11 @@ globalThis.makeWorld = function (m) {
     return visible;
   }
   // Sample the underside of the actual sagging flaps, including torn tabs.
-  function roof(x,z) {
-    const key=Math.round(x)+','+Math.round(z), range=lids.get(key);
-    if(!range) return .783;
+  function roof(x,z,level=0) {
+    const key=Math.round(x)+','+Math.round(z), lid=lids.get(key);
+    if(!lid) return .783;
+    const range=lid.tile?lid.ranges[lid.tile.axis||level||lid.tile.bridge.high]:lid;
+    const base=lid.tile?floor(x,z,level):0;
     const a=cache.get(key);
     let height=H;
     for(let i=range[0];i<range[1];i+=33) {
@@ -3172,11 +3543,16 @@ globalThis.makeWorld = function (m) {
       if(Math.abs(area)<1e-8) continue;
       const u=(dx*cz-dz*cx)/area,v=(bx*dz-bz*dx)/area;
       if(u>=0 && v>=0 && u+v<=1)
-        height=Math.min(height,a[i+1]*(1-u-v)+a[i+12]*u+a[i+23]*v);
+        height=Math.min(height,a[i+1]*(1-u-v)+a[i+12]*u+a[i+23]*v-base);
     }
     return height;
   }
-  function free(x,z,radius=.161) {
+  function free(x,z,radius=.161,level=0) {
+    if(level) {
+      const tile=terrain(Math.round(x),Math.round(z));
+      if(tile && (tile.axis && tile.axis!==level ||
+          Math.abs(level===1?z-tile.bridge.z:x-tile.bridge.x)>.5-radius)) return false;
+    }
     for(const dx of [-radius,radius]) for(const dz of [-radius,radius]) {
       const a=Math.round(x+dx),b=Math.round(z+dz);
       if(!cell(a,b)) return false;
@@ -3186,17 +3562,19 @@ globalThis.makeWorld = function (m) {
     const r=room(Math.round(x),Math.round(z));
     return !r || CardboardSets.free(r,x,z,radius);
   }
-  function clearance(x,z,yaw,side) {
+  function clearance(x,z,yaw,side,level=0) {
     const c=Math.cos(yaw),s=Math.sin(yaw);
     for(let i=1;i<=29;i++) {
       const d=i*.03, offset=side*Math.min(.208,.07+d*.4);
-      if(!free(x+offset*c+d*s,z+offset*s-d*c,.085)) return d-.015;
+      const u=x+offset*c+d*s,v=z+offset*s-d*c;
+      level=level||lane(u,v,x,z);
+      if(!free(u,v,.085,level)) return d-.015;
     }
     return 1;
   }
   // Follow the floor behind the shoulders. The hips and shins can turn a
   // corner independently. A dead end leaves less length for the legs.
-  function spine(x,z,yaw) {
+  function spine(x,z,yaw,level=0) {
     const path=[[0,0,1,0]];
     let a=0, b=0, heading=0;
     const c=Math.cos(yaw),s=Math.sin(yaw);
@@ -3207,9 +3585,10 @@ globalThis.makeWorld = function (m) {
         const u=Math.sin(angle),v=Math.cos(angle);
         const px=a+.1*u, pz=b-.1*v;
         const wx=x+px*c+pz*s,wz=z+px*s-pz*c;
-        if(!free(wx,wz,.151)) continue;
-        const room=free(wx,wz,.23);
-        const open=free(wx+.19*(c*u-s*v),wz+.19*(s*u+c*v),.18);
+        const branch=level||lane(wx,wz,x,z);
+        if(!free(wx,wz,.151,branch)) continue;
+        const room=free(wx,wz,.23,branch);
+        const open=free(wx+.19*(c*u-s*v),wz+.19*(s*u+c*v),.18,branch);
         const score=(room?.63:0)+(open?.52:0)+v*.42-j*.038;
         if(score>best) { best=score; next=[px,pz,v,u,angle] }
         if(!j && open && room && !heading) break;
@@ -3217,18 +3596,26 @@ globalThis.makeWorld = function (m) {
       if(!next) break;
       path.push(next);
       a=next[0];b=next[1];heading=next[4];
+      level=lane(x+a*c+b*s,z+a*s-b*c,x,z,level);
     }
     return path;
   }
-  function aim(x,z,yaw,pitch) {
-    const eye=.284+1.26*CardboardMaze.stance(x,z);
+  function aim(x,z,yaw,pitch,level=0) {
+    const eye=floor(x,z,level)+.284+1.26*CardboardMaze.stance(x,z);
     const vx=Math.sin(yaw)*Math.cos(pitch), vz=-Math.cos(yaw)*Math.cos(pitch), vy=Math.sin(pitch);
+    let px=x,pz=z;
     for(let d=.01; d<2.6; d+=.01) {
       const a=x+d*vx,b=z+d*vz,y=eye+d*vy;
       const ix=Math.round(a),iz=Math.round(b);
       let dx=0,dz=0;
+      if(level && (level===1?iz!==Math.round(pz):ix!==Math.round(px))) {
+        return [ix,iz,ix-Math.round(px),iz-Math.round(pz)].join(':');
+      }
       if(cell(ix,iz)) {
-        if(y<=0 || y>=height(room(ix,iz))) break;
+        level=lane(a,b,px,pz,level);
+        const h=y-floor(a,b,level);
+        if(h<=0 || h>=height(room(ix,iz))) break;
+        px=a;pz=b;
         continue;
       }
       if(Math.abs(a-ix)>Math.abs(b-iz)) dx=Math.sign(ix-a);
@@ -3242,11 +3629,17 @@ globalThis.makeWorld = function (m) {
       if(marks.delete(key)) return 'Mark removed';
       const [ix,iz,dx,dz]=key.split(':').map(Number);
       const r=room(ix-dx,iz-dz);
-      zone=r?roomZone(r):[ix-dx,iz-dz,0,0];
+      const tile=terrain(ix-dx,iz-dz);
+      const axis=dx?2:1;
+      zone=r?roomZone(r):tile?bridgeZone(tile.bridge,axis):[ix-dx,iz-dz,0,0];
       mesh=[];
       const {at}=panel(ix-dx*.5,iz-dz*.5,dx,dz);
       for(const s of [-1,1]) {
-        const p=(u,v)=>at(s*(u-v),(r?1.32:.4)+u+v,(r?.123:.086)+s*.002);
+        const p=(u,v)=>{
+          const point=at(s*(u-v),(r?1.32:.4)+u+v,(r?.123:.086)+s*.002);
+          if(tile) point[1]+=elevation(tile.bridge,axis,point[0],point[2]);
+          return point;
+        };
         quad(p(.17,.008),p(.17,-.005),p(-.17,-.009),p(-.17,.003),m.plain,2.4);
       }
       marks.set(key,{data:new Float32Array(mesh),x:ix-dx*.5,z:iz-dz*.5});
@@ -3258,6 +3651,7 @@ globalThis.makeWorld = function (m) {
     for(const key of active) if(!marks.has(key)) toggle(key);
   }
   return {nearby,free,aim,syncMarks,mark:(...pose)=>toggle(aim(...pose)),clearance,spine,roof,
+    cross,slope,lane,floor,profile,links,trace,visible,
     supplies,collect,rolls,loseTape,patch,occupied,peel,
     offer,action,observe,snapshot,apply,route,atCord,edited:(x,z)=>cuts.has(keyOf(x,z)),get revision(){return revision},
     get noise(){return noise},get progress(){return progress}};
@@ -4402,7 +4796,7 @@ globalThis.makeActors = function () {
     const f=p.phase, knit=8+p.id, y=.294+1.235*stand+.012*p.motion*sin(2*f);
     pose(p.x,p.z,p.heading);
     const from=end;
-    legs(f,p.motion,false,stand?null:cam.spine?.(p.x,p.z,p.heading),false,stand,p.forwardMotion,p.sideMotion);
+    legs(f,p.motion,false,stand?null:cam.spine?.(p.x,p.z,p.heading,p.lane),false,stand,p.forwardMotion,p.sideMotion);
     for(let i=from+5;i<end;i+=11) if(data[i]===1) data[i]=knit;
     const shoulderY=.205+1.17*stand;
     tube([[0,shoulderY-.051,-.27+.066*stand,.14,.1],[0,shoulderY+.005,-.16,.183,.1],
@@ -4635,6 +5029,36 @@ globalThis.makeActors = function () {
       [x+.019,h-.067,.05,.014],[x-.013,h-.079,.042,.009],
       [x-.026,h-.077,.032,.002]],4.65,10,.79);
   }
+  // Fit the completed pose to the owner's passage. Hands may already be
+  // over the crest while knees and shoes are still on the ramp below it.
+  function fitFloor(start,cam,x,z,lane,shadow=-1) {
+    const floor=cam.profile?.(x,z,lane);
+    if(!floor || floor.flat) return;
+    let tileX,tileZ,dx,dz;
+    for(let i=start;i<end;i+=11) {
+      const u=data[i],v=data[i+2],h=floor(u,v);
+      data[i+1]+=h;data[i+10]=h;
+      // Each tile is planar. Sample towards its centre so the gradient
+      // never straddles the seam, then apply the inverse transpose.
+      const a=Math.round(u),b=Math.round(v);
+      if(a!==tileX || b!==tileZ) {
+        tileX=a;tileZ=b;
+        const du=a>u?.01:-.01,dv=b>v?.01:-.01;
+        dx=(floor(u+du,v)-h)/du;
+        dz=(floor(u,v+dv)-h)/dv;
+      }
+      if(dx || dz) {
+        const ny=data[i+8],nx=data[i+7]-ny*dx,nz=data[i+9]-ny*dz;
+        const k=1/(Math.sqrt(nx*nx+ny*ny+nz*nz)||1);
+        data[i+7]=nx*k;data[i+8]=ny*k;data[i+9]=nz*k;
+      }
+    }
+    const contact=i=>{shadows[i+1]+=floor(shadows[i],shadows[i+2])};
+    if(shadow===0) {
+      contact(0);contact(3);contact(9);contact(12);
+      if(pinch) pinch[1]+=floor(pinch[0],pinch[2]);
+    } else if(shadow>0) contact(shadow);
+  }
   const figure=makeMonsters({tube,oval,pose,legs,gait,joint,section,facet});
   return function (cam,time) {
     end=0;
@@ -4643,7 +5067,7 @@ globalThis.makeActors = function () {
     if(cam.arms) {
       pose(cam.bodyX,cam.bodyZ,cam.heading);
       if(cam.stand || cam.glance>.1 || cam.pitch<-.66)
-        legs(cam.phase,cam.motion,false,cam.stand?null:cam.spine?.(cam.bodyX,cam.bodyZ,cam.heading),
+        legs(cam.phase,cam.motion,false,cam.stand?null:cam.spine?.(cam.bodyX,cam.bodyZ,cam.heading,cam.lane),
           true,cam.stand,cam.forwardMotion,cam.sideMotion);
       const repair=cam.work?.patch?repairPose(cam.work):null;
       arm(-1,cam,repair);
@@ -4651,31 +5075,40 @@ globalThis.makeActors = function () {
       if(repair) repairWall(cam.work,repair);
       else if(cam.work?.done) tear(cam.work);
       if(cam.id) for(let i=5;i<end;i+=11) if(data[i]===1) data[i]=8+cam.id;
+      fitFloor(0,cam,cam.bodyX,cam.bodyZ,cam.lane,0);
     }
     for(const roll of cam.supplies||[]) {
       if(hypot(roll.x-cam.x,roll.z-cam.z)>4.5) continue;
+      const start=end;
       pose(roll.x,roll.z,roll.yaw);
       spool(0,.067,0,0,true);
+      fitFloor(start,cam,roll.x,roll.z,roll.lane);
     }
     let shadow=15;
     for(const peer of cam.peers||[]) {
       const distance=hypot(peer.x-cam.x,peer.z-cam.z);
-      if(distance>.36 && distance<11) {
+      const otherLevel=cam.lane && peer.lane && cam.lane!==peer.lane;
+      if((distance>.36 || otherLevel) && distance<11) {
+        const start=end;
         shadows.set([peer.x,.075,peer.z],shadow);
-        shadow+=3;
         companion(peer,cam);
+        fitFloor(start,cam,peer.x,peer.z,peer.lane,shadow);
+        shadow+=3;
       }
     }
     const a=cam.apparition;
     if(a && hypot(a.x-cam.x,a.z-cam.z)<9) {
+      const start=end;
       if(a.type==='seam') seam(a);
       else if(a.type==='double') {shadows.set([a.x,.075,a.z],21);companion(a,cam)}
+      if(end>start) fitFloor(start,cam,a.x,a.z,a.lane,a.type==='double'?21:-1);
     }
     const p=cam.stalker;
     if(p && !p.hidden && hypot(p.x-cam.x,p.z-cam.z)<11) {
       shadows.set([p.x,p.kind===4?.175:.055,p.z],6);
       const start=end;
-      figure(p,time,cam.spine,cam.roof);
+      figure(p,time,(x,z,yaw)=>cam.spine?.(x,z,yaw,p.lane),
+        (x,z)=>cam.roof?.(x,z,cam.laneAt?.(x,z,p.x,p.z,p.lane)??p.lane));
       if(p.peek) {
         // Keep the head facing down the passage. Curve the neck and
         // shoulders back into the side tunnel behind the real corner.
@@ -4689,8 +5122,15 @@ globalThis.makeActors = function () {
           data[i+2]+=p.sz*slide-fz*min(0,along)*bend;
         }
       }
+      fitFloor(start,cam,p.x,p.z,p.lane,6);
     }
-    if(cam.grip>0) grasp(cam);
+    // Grasp is already in eye space. Only update its lighting reference.
+    if(cam.grip>0) {
+      const start=end;
+      grasp(cam);
+      const floor=cam.profile?.(cam.bodyX??cam.x,cam.bodyZ??cam.z,cam.lane);
+      if(floor && !floor.flat) for(let i=start;i<end;i+=11) data[i+10]=floor(data[i],data[i+2]);
+    }
     return {data:data.subarray(0,end),shadows,pinch};
   };
 };
@@ -4773,6 +5213,7 @@ globalThis.makeRenderer = function (gl, m) {
       float y=pos.y;
       vec2 local=pos.xz-zone.xy;
       bool room=zone.z>0.;
+      bool bridge=zone.z<0.;
       vec3 light;
       vec3 warm=vec3(.97,1.02,1.16);
       float ao=1.,shine=0.;
@@ -4800,6 +5241,8 @@ globalThis.makeRenderer = function (gl, m) {
         bool vert=zone.w==0.;
         float along=vert?pos.z:pos.x;
         float side=vert?local.x:local.y;
+        float run=vert?local.y:local.x;
+        if(bridge) y-=(zone.z==-1.?.5:-.5)*clamp(1.5-abs(run),0.,1.);
         float h=clamp(.82-y,0.,.82);
         float line=slit(along+h*.27);
         float crossBeam=side-.05-h*.59;
@@ -4812,6 +5255,30 @@ globalThis.makeRenderer = function (gl, m) {
         float grazing=clamp(dot(N,normalize(vert?vec3(-.59,1.,.27):vec3(.27,1.,-.59))),0.,1.);
         light=vec3(.102,.102,.113)+warm*(.103*bounce+.18*haze+.245*entrance)*(.58+.94*grazing);
         light+=vec3(1.76,1.84,1.88)*direct*(.58+grazing);
+        if(bridge) {
+          // A thin cold seam on the high side, split into a wider fan
+          // on the lower floor by the jagged hole between the passages.
+          float drift=side+.09-.17*h;
+          float cut=band(.008,.028+.015*h,drift)*band(.26,.39,run+.105*h);
+          if(zone.z==-1.) {
+            light+=vec3(.62,.85,1.04)*(.19*band(.06,.47,drift)*band(.2,.8,run)+cut*(.57+grazing));
+            shine+=.56*cut;
+          } else {
+            vec2 slitUV=vec2(run-.17*h,side+.105*h);
+            float torn=slitUV.y+.012*sin(47.*slitUV.x)+.008*sin(84.*slitUV.x);
+            float gap=band(.04,.081+h*.047,torn)*band(.21,.36,slitUV.x);
+            float shade=1.;
+            for(int i=0;i<8;i++) {
+              vec2 v=shadows[i].xz-zone.xy;
+              vec2 delta=(vert?v.yx:v)-slitUV;
+              float cover=band(.04,(i==0 || i==1)?.13:.29,length(delta));
+              shade*=1.-.91*cover*band(.12,.34,shadows[i].y-.5);
+            }
+            light=mix(light,vec3(.096,.085,.081),band(.33,.86,run));
+            light+=vec3(.7,.82,.97)*shade*(gap*(.77+.53*grazing)+.13*band(.0,.48,length(slitUV)));
+            shine=.36*gap*shade;
+          }
+        }
         // A thin tear in the first wall casts a broken wedge across the floor.
         float spill=band(.06,.099,pos.z+1.85+pos.x*.56-y*.32)*band(.17,.57,pos.x+.23);
         light+=vec3(1.42,1.64,1.92)*spill*band(.0,.54,y);
@@ -4819,7 +5286,7 @@ globalThis.makeRenderer = function (gl, m) {
         // Darken the folds where upright walls meet floor and roof.
         float edge=abs(N.y)>.6 ? .5-abs(side) : min(h,y);
         ao=.45+.55*smoothstep(-.012,.143,edge);
-        ao*=.86+.14*smoothstep(0.,.055,.5-abs(vert?local.y:local.x));
+        ao*=.86+.14*smoothstep(0.,.055,.5-abs(fract(run+.5)-.5));
         if(vert) light+=warm*.035*max(0.,side);
       }
       // Light leaks through roof seams. Preserve local contrast in the folds
@@ -4837,8 +5304,9 @@ globalThis.makeRenderer = function (gl, m) {
       if(y<.028) {
         for(int i=0;i<8;i++) {
           vec2 offset=pos.xz-shadows[i].xz;
-          float size=(i==2 || i>=5)?.46:(i<2?.13:.18)+.24*shadows[i].y;
-          ao*=1.-(1.-smoothstep(.032,size,length(offset)))*clamp(1.09-4.9*shadows[i].y,0.,.94);
+          float lift=abs(shadows[i].y-(pos.y-y));
+          float size=(i==2 || i>=5)?.46:(i<2?.13:.18)+.24*lift;
+          ao*=1.-(1.-smoothstep(.032,size,length(offset)))*clamp(1.09-4.9*lift,0.,.94);
         }
       }
       color*=light*ao;
@@ -4849,7 +5317,7 @@ globalThis.makeRenderer = function (gl, m) {
       }
       if(mat.x==${m.orange}.) color+=vec3(.2,.042,.005);
       if(mat.x==${m.sun}.) color=vec3(1.42,1.56,1.68)*(1.-.96*dim);
-      if(!room) color+=vec3(.82,.93,1.)*shaft(ray)*.79*(1.-.96*dim);
+      if(!room && !bridge) color+=vec3(.82,.93,1.)*shaft(ray)*.79*(1.-.96*dim);
       color+=warm*(room?.018:.004)*smoothstep(.4,4.,d);
       color=mix(color,vec3(.009,.012,.016),smoothstep(3.55,9.5,d));
       color*=1.-.68*smoothstep(.043,.39,1.-gaze.z);
@@ -4867,11 +5335,13 @@ globalThis.makeRenderer = function (gl, m) {
     layout(location=3) in vec4 normal;
     out vec3 pos;
     out vec3 norm;
+    out float ground;
     out vec2 uv;
     out vec2 mat;
     void main() {
       pos=position;
       norm=normal.xyz;
+      ground=normal.w;
       mat=surface;
       uv=st;
       gl_Position=project(view*(position-eye));
@@ -4880,6 +5350,7 @@ globalThis.makeRenderer = function (gl, m) {
   const actorFragment = `
     in vec3 pos;
     in vec3 norm;
+    in float ground;
     in vec2 uv;
     in vec2 mat;
     uniform float sky;
@@ -4892,7 +5363,8 @@ globalThis.makeRenderer = function (gl, m) {
       float rim=pow(1.-front,3.);
       float n=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.005837))))-.5;
       float key=clamp(dot(normal,normalize(vec3(-.25,1.,-.16))),.0,1.);
-      float seam=abs(mod(pos.z+.539+.27*(.82-pos.y)+1.5,3.)-1.5);
+      float y=pos.y-ground;
+      float seam=abs(mod(pos.z+.539+.27*(.82-y)+1.5,3.)-1.5);
       float shine=(.33+.36*key+.27*(1.-smoothstep(.0,.51,seam)))/(1.+.118*dist*dist);
       vec3 col;
       if(mat.x>17.5) {
@@ -5069,14 +5541,14 @@ globalThis.makeRenderer = function (gl, m) {
         if(abs(mat.x-3.)<.1) col=vec3(.56,.075,.038);
         float reflection=pow(max(0.,dot(normal,normalize(-dir+vec3(-.25,1.,-.16)))),28.);
         if(mat.x<.5) col+=reflection*(.137+.42*nail);
-        float line=mod(pos.z+.539+.27*(.82-pos.y)+1.5,3.)-1.5;
+        float line=mod(pos.z+.539+.27*(.82-y)+1.5,3.)-1.5;
         float local=fract(pos.x+.5)-.5;
         float sliver=(1.-smoothstep(.006,.041,abs(line+.033*local)))*
-          (1.-smoothstep(.26,.35,abs(local-.05-(.82-pos.y)*.59)));
-        float tear=(1.-smoothstep(.06,.099,abs(pos.z+1.85+pos.x*.56-pos.y*.32)))*
+          (1.-smoothstep(.26,.35,abs(local-.05-(.82-y)*.59)));
+        float tear=(1.-smoothstep(.06,.099,abs(pos.z+1.85+pos.x*.56-y*.32)))*
           (1.-smoothstep(.17,.57,abs(pos.x+.23)));
         light+=vec3(1.46,1.51,1.63)*key*max(tear,sliver*(1.-smoothstep(.35,.76,sky)));
-        col*=light*mat.y*(.47+.53*smoothstep(.0,.041,pos.y))*(.41+.59*smoothstep(.48,.91,(view*dir).z));
+        col*=light*mat.y*(.47+.53*smoothstep(.0,.041,y))*(.41+.59*smoothstep(.48,.91,(view*dir).z));
         col+=n*.035;
       } else {
         float ridges=sin(162.*uv.x+1.1*sin(uv.y*3.3));
@@ -5121,6 +5593,7 @@ globalThis.makeRenderer = function (gl, m) {
   `;
   const dustVertex = `
     uniform float time;
+    uniform vec3 fall;
     out float brightness;
     float random(float n) { return fract(sin(n)*4217.23); }
     void main() {
@@ -5133,6 +5606,22 @@ globalThis.makeRenderer = function (gl, m) {
       float z=mod((ray+eye).z+2.039,3.)-1.5;
       brightness=(.18+.46*exp(-abs(z)*3.))*smoothstep(.08,.38,d)*(1.-smoothstep(1.3,2.,d));
       gl_PointSize=clamp(lens.y*(.8+random(i*7.7)*1.6)/d,1.,7.);
+      if(i<=34. && fall.z!=0.) {
+        // A little pulp shakes out of the torn seam when someone passes
+        // overhead. Each fleck flutters independently as it falls.
+        float t=abs(fall.z)-.31*random(i*3.23);
+        float spin=11.*t+i*8.;
+        vec2 uv=vec2(.52*(random(i+33.)-.5),.09*(random(i+66.)-.5));
+        uv+=.068*t*vec2(sin(spin),cos(spin*.63));
+        vec2 xz=fall.xy+(fall.z>0.?uv:uv.yx);
+        float y=.325-t*t*(.83+1.53*random(i*1.22));
+        ray=vec3(xz.x,y,xz.y)-eye;
+        d=length(ray);
+        gl_Position=project(view*ray);
+        brightness=smoothstep(.0,.064,t)*smoothstep(-.5,-.35,y)*(.26+.21*cos(spin))
+          *smoothstep(.05,.24,d)*(1.-smoothstep(1.6,3.8,d));
+        gl_PointSize=clamp((1.1+1.8*random(i*14.77))/d,1.,7.);
+      }
     }
   `;
   const dustFragment = `
@@ -5154,7 +5643,7 @@ globalThis.makeRenderer = function (gl, m) {
     gl.linkProgram(p);
     if(!gl.getProgramParameter(p,gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(p));
     const loc=name=>gl.getUniformLocation(p,name);
-    return {p, eye:loc('eye'),view:loc('view'),lens:loc('lens'),time:loc('time'),
+    return {p, eye:loc('eye'),view:loc('view'),lens:loc('lens'),time:loc('time'),fall:loc('fall'),
       shadows:loc('shadows[0]'),grain:loc('grain'),sky:loc('sky'),hush:loc('hush'),chill:loc('chill')};
   }
   const boxes=program(solidVertex,solidFragment),dust=program(dustVertex,dustFragment);
@@ -5347,6 +5836,7 @@ globalThis.makeRenderer = function (gl, m) {
     } else imprint=null;
     storeMesh(meshes);
   }
+  let overhead=null,shaken=-Infinity,drop=null;
   function draw(cam,time) {
     const width=gl.canvas.width,height=gl.canvas.height;
     prepare(width,height);
@@ -5386,7 +5876,8 @@ globalThis.makeRenderer = function (gl, m) {
       gl.bufferData(gl.ARRAY_BUFFER,data,gl.STREAM_DRAW);
     }
     if(useFocus) gl.bindFramebuffer(gl.FRAMEBUFFER,scene.ms||scene.fb);
-    gl.clearColor(.1,.056,.03,1);
+    // Match distant fog where a crest reveals the end of the draw range.
+    gl.clearColor(.011,.019,.026,1);
     gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
     camera(boxes);
     const event=cam.apparition, presence=cam.stalker?.hidden?null:cam.stalker;
@@ -5417,6 +5908,20 @@ globalThis.makeRenderer = function (gl, m) {
     gl.bindVertexArray(null);
     camera(dust);
     gl.uniform1f(dust.time,time);
+    let above=null;
+    if(!cam.reduced && cam.floor && cam.y<.34) {
+      const onDeck=p=>p?.lane && Math.hypot(p.x-cam.x,p.z-cam.z)<3.5 && cam.floor(p.x,p.z,p.lane)>.49;
+      above=onDeck(presence)?presence:cam.peers?.find(onDeck);
+    }
+    const source=above?(above.id??'hunter'):null;
+    if(source!==null && source!==overhead && time-shaken>1.5) {
+      shaken=time;
+      drop={x:Math.round(above.x),z:Math.round(above.z),sign:above.lane===2?1:-1};
+    }
+    overhead=source;
+    const age=time-shaken;
+    if(age<1.38 && drop) gl.uniform3f(dust.fall,drop.x,drop.z,(age+.001)*drop.sign);
+    else gl.uniform3f(dust.fall,0,0,0);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA,gl.ONE);
     gl.depthMask(false);
@@ -5436,23 +5941,18 @@ globalThis.makeSession=function(token) {
   const seed=CardboardMaze.seed;
   let world=makeWorld({});
   let whisper=null,channel=0;
+  const floor=p=>world.floor(p.x,p.z,p.lane);
+  const eye=p=>floor(p)+.31+1.235*CardboardMaze.stance(p.x,p.z);
+  const terrain=p=>CardboardMaze.terrain(Math.round(p.x),Math.round(p.z));
   // With at most three people only one pair can have a private conversation.
   // Keep the current pair until they break eye contact, even if a third joins.
   function facing(a,b) {
     if(a.dead || b.dead || a.paused || b.paused) return false;
-    const x=b.x-a.x,z=b.z-a.z,d=Math.hypot(x,z);
+    const x=b.x-a.x,z=b.z-a.z,dy=eye(b)-eye(a),d=Math.hypot(x,dy,z);
     if(d<.38 || d>2.3) return false;
-    const height=p=>.31+1.235*CardboardMaze.stance(p.x,p.z);
-    const eye=height(a),dy=height(b)-eye;
     const look=p=>((x*Math.sin(p.yaw)-z*Math.cos(p.yaw))*Math.cos(p.pitch)
-      +dy*Math.sin(p.pitch))/Math.hypot(d,dy);
-    if(look(a)<.8 || look(b)>-.8) return false;
-    for(let i=1,n=Math.ceil(d/.04);i<n;i++) {
-      const px=a.x+x*i/n,pz=a.z+z*i/n;
-      if(!world.free(px,pz,.045)) return false;
-      if(eye+dy*i/n>.78 && !CardboardMaze.room(Math.round(px),Math.round(pz))) return false;
-    }
-    return true;
+      +dy*Math.sin(p.pitch))/d;
+    return look(a)>=.8 && look(b)<=-.8 && world.visible(a,b);
   }
   function conversation(p,msg) {
     const now=Date.now();
@@ -5484,7 +5984,7 @@ globalThis.makeSession=function(token) {
   }
   function spawn(id) {
     const z=[0,-2.55,-5.1].find(z=>[...players.values()].every(p=>p.dead || Math.abs(z-p.z)>1.26)) ?? 0;
-    return {id,x:0,z,yaw:0,heading:0,pitch:0,motion:0,phase:0,distance:0,paused:false,dead:false,ticks:0};
+    return {id,x:0,z,lane:0,yaw:0,heading:0,pitch:0,motion:0,phase:0,distance:0,paused:false,dead:false,ticks:0};
   }
   function remove(key) {
     if(whisper?.pair.includes(players.get(key))) whisper=null;
@@ -5505,7 +6005,13 @@ globalThis.makeSession=function(token) {
     world.observe(.05,active);
     if(!monster || monster.hidden) prey=group.reduce((a,b)=>a.distance>b.distance?a:b);
     else {
-      const cost=p=>Math.hypot(monster.x-p.x,monster.z-p.z)-(p===prey?1.4:0);
+      const cost=p=>{
+        const d=Math.hypot(monster.x-p.x,floor(monster)-floor(p),monster.z-p.z);
+        const a=terrain(monster),b=terrain(p);
+        // The player below the hunter is a long detour away.
+        const detour=a && a.bridge===b?.bridge && (a.axis||monster.lane)!==(b.axis||p.lane);
+        return d+(detour?6:0)-(p===prey?1.4:0);
+      };
       prey=group.reduce((a,b)=>cost(a)<cost(b)?a:b);
     }
     monster=hunt.update(.05,prey,group,!!ready.length);
@@ -5534,11 +6040,17 @@ globalThis.makeSession=function(token) {
       const {x,z,yaw,heading,pitch,motion,phase,paused}=msg;
       if(![x,z,yaw,heading,pitch,motion,phase].every(Number.isFinite) ||
           Math.max(Math.abs(x),Math.abs(z),Math.abs(yaw),Math.abs(heading),Math.abs(phase))>1e7 ||
-          Math.abs(pitch)>1.5 || motion<0 || motion>1 || !world.free(x,z)) return send(400);
+          Math.abs(pitch)>1.5 || motion<0 || motion>1) return send(400);
       const d=Math.hypot(x-p.x,z-p.z);
       if(d>Math.max(1,(Date.now()-p.last)*.0023+.4)) return send(400);
+      const lane=world.lane(x,z,p.x,p.z,p.lane);
+      if((msg.lane!==undefined && msg.lane!==lane) || !world.free(x,z,.161,lane)) return send(400);
+      // Check the whole move within the crossing, including packets that
+      // skip its centre. Outside it, sparse samples may straddle a bend.
+      const from=terrain(p),to={x,z,lane};
+      if(from && from.bridge===terrain(to)?.bridge && !world.trace(p,to)) return send(400);
       p.distance+=d;
-      Object.assign(p,{x,z,yaw,heading,pitch,motion,phase,paused:!!paused});
+      Object.assign(p,{x,z,lane,yaw,heading,pitch,motion,phase,paused:!!paused});
       if(!paused) world.collect(p);
       if(!paused && (msg.paper==='rip'||msg.paper==='seal') &&
           (!p.lastPaper || Date.now()-p.lastPaper>320)) {
@@ -5551,7 +6063,7 @@ globalThis.makeSession=function(token) {
       }
       if(Number.isSafeInteger(msg.mark) && msg.mark>(p.mark||0)) {
         p.mark=msg.mark;
-        const wall=world.aim(x,z,yaw,pitch);
+        const wall=world.aim(x,z,yaw,pitch,lane);
         if(wall) {
           if(!marks.delete(wall)) {
             if(marks.size>=256) marks.delete(marks.values().next().value);
@@ -5564,13 +6076,13 @@ globalThis.makeSession=function(token) {
     p.last=Date.now();
     const others=[];
     for(const q of players.values()) if(q!==p && !q.dead) {
-      const {id,x,z,heading,phase,motion}=q;
-      others.push({id,x,z,heading,phase,motion:q.paused?0:motion});
+      const {id,x,z,lane,heading,phase,motion}=q;
+      others.push({id,x,z,lane,heading,phase,motion:q.paused?0:motion});
     }
     const protectedPlayer=p.ticks<6000;
     const soundOnly=protectedPlayer && monster?{...monster,hidden:true,grip:0,caught:false}:monster;
     const result=p.result;p.result=null;
-    send(200,{key,id:p.id,x:p.x,z:p.z,dead:p.dead,escaped:p.escaped,result,others,monster:soundOnly,
+    send(200,{key,id:p.id,x:p.x,z:p.z,lane:p.lane,dead:p.dead,escaped:p.escaped,result,others,monster:soundOnly,
       version:world.revision,story:msg.version===world.revision?undefined:world.snapshot(),
       scene:protectedPlayer && !scene?.subtle?null:scene,chat:conversation(p,msg),prey:prey?.id,
       revision,marks:revision===msg.revision?undefined:[...marks]});
@@ -5868,16 +6380,21 @@ globalThis.makeCoop=function(onMessage,onLoss,transport) {
       if(key) timer=setTimeout(send,dead?4000:state.paused?550:52);
     }
   }
-  function update(p,dt) {
+  function update(p,dt,world) {
     state=p;
     if(!timer) send();
+    const floor=q=>world?world.floor(q.x,q.z,q.lane):0;
     const relative=q=>{
       const angle=Math.atan2(q.x-p.x,p.z-q.z)-p.yaw;
-      const d=Math.hypot(q.x-p.x,q.z-p.z);
+      q.horizontal=Math.hypot(q.x-p.x,q.z-p.z);
+      q.elevation=floor(q)-floor(p);
+      const d=Math.hypot(q.horizontal,q.elevation);
+      const clear=d<11 && (!world || world.visible(p,q));
       q.pan=Math.sin(angle);
       q.front=Math.cos(angle);
-      q.level=1/(1+.24*d+.064*d*d);
-      q.seen=Math.cos(angle)>.64;
+      q.blocked=!clear;
+      q.level=(clear?1:.36)/(1+.24*d+.064*d*d);
+      q.seen=clear && q.front>.64;
     };
     for(const q of peers) {
       const t=1-Math.exp(-dt*18);
@@ -5886,7 +6403,16 @@ globalThis.makeCoop=function(onMessage,onLoss,transport) {
         q.forwardMotion=(dx*Math.sin(q.heading)-dz*Math.cos(q.heading))/d;
         q.sideMotion=(dx*Math.cos(q.heading)+dz*Math.sin(q.heading))/d;
       }
-      for(const field of ['x','z','phase','motion','heading']) q[field]+=(q.to[field]-q[field])*t;
+      // The centre tile has two poses at the same XZ. Follow the previous
+      // lane until the interpolated position itself leaves the tile.
+      if(d<=.003 || d>1.8 || (world && !world.trace(q,q.to))) {
+        q.x=q.to.x;q.z=q.to.z;q.lane=q.to.lane;
+      } else {
+        const x=q.x+dx*t,z=q.z+dz*t;
+        q.lane=world?world.lane(x,z,q.x,q.z,q.lane):q.to.lane;
+        q.x=x;q.z=z;
+      }
+      for(const field of ['phase','motion','heading']) q[field]+=(q.to[field]-q[field])*t;
       relative(q);
     }
     let stalker=null;
@@ -6016,6 +6542,8 @@ globalThis.makeMouseLook=function(view,playing,look,pause,joining) {
   let glance=0, sideMotion=0, forwardMotion=1,grip=0,gripSide=1;
   let state='title', muted=false, phase=0, motion=0, intro=1;
   let x=0,z=0,yaw=0,pitch=0, roomMix=0,stand=0, dx=0,dz=0, distance=0;
+  let lane=0,tilt=0;
+  const ground=()=>world.floor?.(x,z,lane)??0;
   let loaded='', timeout, drag=null, stick=null, sx=0, sy=0;
   let peers=[],connected=false,joining=false;
   let myId=0,paperDelay=0,previousProgress=0,listenNow=false;
@@ -6128,7 +6656,7 @@ globalThis.makeMouseLook=function(view,playing,look,pause,joining) {
   }
   function paper(op) {
     if(state!=='play' || typing || paperDelay>0 || work) return;
-    const p={x,z,yaw:yaw+glance*2.88,pitch};
+    const p={x,z,lane,yaw:yaw+glance*2.88,pitch:pitch+tilt};
     const wall=world.offer(p);
     const sealing=op==='seal' && wall?.tape;
     if(sealing && !world.rolls(myId)) {notice('Find a roll of tape first');return}
@@ -6239,7 +6767,9 @@ globalThis.makeMouseLook=function(view,playing,look,pause,joining) {
       if(listenNow) {
         const direction=Math.cos(angle)>.73?'ahead':Math.cos(angle)<-.73?'behind you':Math.sin(angle)>0?'to your right':'to your left';
         const name=['Rain','Television','Voices','Daylight'][world.progress];
-        notice(world.atCord(p)?'Pull the cord to leave':name+'  ·  '+direction);
+        const climb=world.floor(cue.x,cue.z,cue.lane)-ground();
+        const grade=climb>.09?' and up':climb<-.09?' and down':'';
+        notice(world.atCord(p)?'Pull the cord to leave':name+'  ·  '+direction+grade);
         listenNow=false;
         audio.listen?.();
       }
@@ -6250,11 +6780,11 @@ globalThis.makeMouseLook=function(view,playing,look,pause,joining) {
   function mark() {
     if(work) return;
     if(coop) {
-      if(world.aim(x,z,yaw+glance*2.88,pitch)) {coop.mark();notice('Wall mark changed')}
+      if(world.aim(x,z,yaw+glance*2.88,pitch+tilt,lane)) {coop.mark();notice('Wall mark changed')}
       else notice('Face a nearby wall');
       return;
     }
-    notice(world.mark(x,z,yaw+glance*2.88,pitch));
+    notice(world.mark(x,z,yaw+glance*2.88,pitch+tilt,lane));
     loaded='';
   }
   async function start(event) {
@@ -6266,7 +6796,7 @@ globalThis.makeMouseLook=function(view,playing,look,pause,joining) {
       try {
         const spawn=await coop.connect(connected);
         myId=spawn.id;
-        x=spawn.x;z=spawn.z;
+        x=spawn.x;z=spawn.z;lane=spawn.lane||0;
         connected=true;
         $('#end').hidden=true;
         $('#lan').textContent='Co-op  ·  Others can keep crawling';
@@ -6311,6 +6841,7 @@ globalThis.makeMouseLook=function(view,playing,look,pause,joining) {
   }
   $('#restart').onclick=e=>{
     x=z=yaw=pitch=dx=dz=distance=phase=motion=roomMix=stand=glance=sideMotion=0;
+    lane=tilt=0;
     forwardMotion=1;
     grip=0;
     previousProgress=paperDelay=0;
@@ -6462,17 +6993,26 @@ globalThis.makeMouseLook=function(view,playing,look,pause,joining) {
     const shift=down('ShiftLeft')||down('ShiftRight');
     if(!shift && stamina>=burst) winded=false;
     const sprint=shift && !winded && (forward!==0 || right!==0);
-    const speed=(1.17+.16*stand+(.175-.119*stand)*sin(phase*2))*(sprint?1.63:1)/Math.max(1,hypot(forward,right));
-    dx=smooth(dx,(sin(yaw)*forward+cos(yaw)*right)*speed,16,dt);
-    dz=smooth(dz,(sin(yaw)*right-cos(yaw)*forward)*speed,16,dt);
-    const prevX=x,prevZ=z;
+    const ux=sin(yaw)*forward+cos(yaw)*right,uz=sin(yaw)*right-cos(yaw)*forward;
+    const prevX=x,prevZ=z,prevY=ground();
+    const rise=world.slope?.(x,z)?(world.floor(x+.04*ux,z+.04*uz,world.slope(x,z))-prevY)/.04:0;
+    const speed=(1.17+.16*stand+(.175-.119*stand)*sin(phase*2))*(sprint?1.63:1)*
+      (1-.21*clamp(rise,-.5,.5))/Math.max(1,hypot(forward,right,rise));
+    dx=smooth(dx,ux*speed,16,dt);
+    dz=smooth(dz,uz*speed,16,dt);
     const steps=Math.ceil(hypot(dx,dz)*dt/.03);
     for(let i=0;i<steps;i++) {
       const a=x+dx*dt/steps,b=z+dz*dt/steps;
-      if(world.free(a,z)) x=a;
-      if(world.free(x,b)) z=b;
+      if(world.free(a,z,.161,lane)) {
+        lane=world.lane?.(a,z,x,z,lane)||0;
+        x=a;
+      }
+      if(world.free(x,b,.161,lane)) {
+        lane=world.lane?.(x,b,x,z,lane)||0;
+        z=b;
+      }
     }
-    const travelled=hypot(x-prevX,z-prevZ);
+    const height=ground(),travelled=hypot(x-prevX,z-prevZ,height-prevY);
     const pushing=sprint && travelled>.0005;
     stamina=clamp(stamina+(pushing?-dt:dt*burst/4),0,burst);
     if(stamina===0) winded=true;
@@ -6489,10 +7029,20 @@ globalThis.makeMouseLook=function(view,playing,look,pause,joining) {
     phase+=travelled*2*Math.PI/(.81+.43*stand);
     roomMix=smooth(roomMix,room?1:0,3.8,dt);
     if(room) visited.add(room.id);
-    for(let i=0;i<2;i++) clearance[i]=smooth(clearance[i],world.clearance(x,z,yaw,i*2-1),30,dt);
-    const player={x,z,heading:yaw,yaw:yaw+glance*2.88,pitch,motion,distance,phase};
+    for(let i=0;i<2;i++) clearance[i]=smooth(clearance[i],world.clearance(x,z,yaw,i*2-1,lane),30,dt);
+    const viewYaw=yaw+glance*2.88;
+    // Let the gaze anticipate a crest, with a gentler pull when looking
+    // down at the hands. Always leave the mouse in control.
+    const surface=world.profile?.(x,z,lane);
+    let incline=0;
+    if(surface && !surface.flat && !reduced) {
+      const a=.31*sin(viewYaw),b=-.31*cos(viewYaw);
+      incline=.85*(surface(x+a,z+b)-surface(x-a,z-b))*Math.cos(pitch)**2;
+    }
+    tilt=clamp(smooth(tilt,incline,11,dt),-1.45-pitch,1.45-pitch);
+    const player={x,z,lane,heading:yaw,yaw:viewYaw,pitch:pitch+tilt,motion,distance,phase};
     if(coop) {
-      const snap=coop.update(player,dt);
+      const snap=coop.update(player,dt,world);
       showChat(snap.chat);
       if(peers.length!==snap.peers.length) notice((snap.peers.length+1)+' of 3 in the maze');
       peers=snap.peers;
@@ -6508,12 +7058,9 @@ globalThis.makeMouseLook=function(view,playing,look,pause,joining) {
       const angle=Math.atan2(stalker.x-x,z-stalker.z)-player.yaw;
       stalker.pan=sin(angle);
       stalker.front=cos(angle);
-      const ax=stalker.x-x,az=stalker.z-z;
-      const samples=Math.min(60,Math.ceil(hypot(ax,az)/.17));
-      stalker.blocked=false;
-      for(let i=1;i<samples;i++) if(!world.free(x+ax*i/samples,z+az*i/samples,.016)) {
-        stalker.blocked=true;break;
-      }
+      stalker.elevation=!stalker.hidden && world.floor?world.floor(stalker.x,stalker.z,stalker.lane)-height:0;
+      stalker.horizontal=hypot(stalker.x-x,stalker.z-z);
+      stalker.blocked=world.visible?!world.visible(player,stalker):false;
     }
     // Keep a frontal encounter visible. Only a grab from outside the
     // field of view can cover the victim's eyes, never a bystander's.
@@ -6527,7 +7074,9 @@ globalThis.makeMouseLook=function(view,playing,look,pause,joining) {
       apparition.level=1/(1+.24*(rx*rx+rz*rz));
     }
     story(dt,player);
-    audio.update(dt,motion,roomMix,phase,stalker,peers,apparition,rush,stand);
+    const grade=travelled>.0005?(height-prevY)/travelled:0;
+    audio.update(dt,motion,roomMix,phase,stalker,peers,apparition,rush,stand,
+      {height,grade,crossing:!!lane,overhead:!!lane && height<0});
     if(stalker?.caught) caught();
   }
   let previous=0, time=0;
@@ -6556,11 +7105,11 @@ globalThis.makeMouseLook=function(view,playing,look,pause,joining) {
     const ox=lean*Math.cos(yaw)-back*Math.sin(yaw);
     const oz=lean*Math.sin(yaw)+back*Math.cos(yaw);
     let roomForHead=1;
-    if(glance>.001 && !world.free(x+ox,z+oz,.134)) {
+    if(glance>.001 && !world.free(x+ox,z+oz,.134,lane)) {
       let lo=0,hi=1;
       for(let i=0;i<7;i++) {
         const k=(lo+hi)*.5;
-        if(world.free(x+ox*k,z+oz*k,.134)) lo=k;
+        if(world.free(x+ox*k,z+oz*k,.134,lane)) lo=k;
         else hi=k;
       }
       roomForHead=lo;
@@ -6569,13 +7118,13 @@ globalThis.makeMouseLook=function(view,playing,look,pause,joining) {
       x:x+sway*Math.cos(yaw)+ox*roomForHead-.055*intro, z:z+sway*Math.sin(yaw)+oz*roomForHead+.08*intro,
       y:.31+roomMix*.013+1.235*stand+.004*breath+(.117-.098*stand)*glance+
         (reduced?0:(.012+.009*rush)*motion*Math.sin(2*phase)),
-      yaw:yaw+intro*(.044+.005*breath)+2.88*glance, pitch:pitch-.087-.074*stand+.11*intro+.047*glance,
+      yaw:yaw+intro*(.044+.005*breath)+2.88*glance, pitch:pitch+tilt-.087-.074*stand+.11*intro+.047*glance,
       roll:swaying*(.011+.014*rush)+intro*.021-.047*glance,
       shift:(innerWidth>innerHeight?.33:0)*intro,
       focal:1.33+intro*.17,
       bodyX:x,bodyZ:z,heading:yaw,glance,forwardMotion,sideMotion,spine:world.spine,grip,gripSide,id:myId,
       arms:intro<.42,phase,time,motion,roomMix,stalker:stalker?.hidden?null:stalker,clearance,peers,apparition,roof:world.roof,
-      rush,stand,work,press,supplies:world.supplies
+      rush,stand,work,press,supplies:world.supplies,lane,laneAt:world.lane,floor:world.floor,profile:world.profile,reduced
     };
     // Pivot around the neck when looking down. Keep the eyes in front
     // of the shoulders and keep both palms in the lower field of view.
@@ -6583,11 +7132,11 @@ globalThis.makeMouseLook=function(view,playing,look,pause,joining) {
     cam.tuck=tuck;
     if(tuck>0) {
       let advance=(.098+.031*motion+.045*stand)*tuck;
-      if(!world.free(cam.x+advance*Math.sin(yaw),cam.z-advance*Math.cos(yaw),.124)) {
+      if(!world.free(cam.x+advance*Math.sin(yaw),cam.z-advance*Math.cos(yaw),.124,lane)) {
         let lo=0,hi=advance;
         for(let i=0;i<6;i++) {
           const d=(lo+hi)*.5;
-          if(world.free(cam.x+d*Math.sin(yaw),cam.z-d*Math.cos(yaw),.124)) lo=d;
+          if(world.free(cam.x+d*Math.sin(yaw),cam.z-d*Math.cos(yaw),.124,lane)) lo=d;
           else hi=d;
         }
         advance=lo;
@@ -6624,6 +7173,12 @@ globalThis.makeMouseLook=function(view,playing,look,pause,joining) {
         cam.pitch-=.024*work.kick+.064*tug;
       }
       cam.arms=true;
+    }
+    const surface=world.profile?.(x,z,lane);
+    if(surface && !surface.flat) {
+      // Round the four folds for the eye only. Hands still touch the mesh.
+      const a=cam.x,b=cam.z;
+      cam.y+=.5*surface(a,b)+.125*(surface(a-.12,b)+surface(a+.12,b)+surface(a,b-.12)+surface(a,b+.12));
     }
     renderer.draw(cam,time);
   }
