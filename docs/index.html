@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#170e09">
+  <meta name="referrer" content="no-referrer">
   <meta name="match-server" content="">
   <meta name="play-stats" content="https://cardboard-hell-stats.mellowhazelnut2.chatgpt.site/event">
   <title>Cardboard Hell</title>
@@ -38,6 +39,12 @@ svg {fill:none;stroke:currentColor;stroke-width:1.75;stroke-linejoin:round;width
 #statsChoice {position:absolute;bottom:max(2vh,env(safe-area-inset-bottom));right:3.3vw;z-index:2;display:flex;align-items:center;font:14px var(--type);text-shadow:0 1px 5px #000;color:#e5ded2}
 #statsChoice label,#statsInfo {display:flex;align-items:center;cursor:pointer;min-height:44px}
 #statsInfo {justify-content:center;min-width:36px;font-weight:bold;text-decoration:underline;text-underline-offset:.2em}
+#privacyInfo {
+  position:absolute;bottom:max(2vh,env(safe-area-inset-bottom));left:3.3vw;z-index:2;
+  min-height:44px;color:#e5ded2;font:14px var(--type);text-shadow:0 1px 5px #000;
+  text-decoration:underline;text-underline-offset:.26em;text-decoration-color:#e5ded277
+}
+#privacyInfo:hover {color:white;text-decoration-color:currentColor}
 #shareStats {margin:0 9px 0 0;width:17px;height:17px;accent-color:var(--red)}
 @media (max-aspect-ratio:6/5) {
   #statsChoice {right:auto;left:4vw;top:max(3vh,env(safe-area-inset-top));bottom:auto;font-size:13px}
@@ -99,6 +106,13 @@ dialog {
 dialog::backdrop {background:#0b0907c9;backdrop-filter:blur(6px)}
 dialog h2 {margin:0 24px 12px 0;font:bold 29px/1.1 var(--type);letter-spacing:-.07em}
 dialog p {font:15px/1.45 'Segoe UI',sans-serif}
+#privacy {width:min(540px,92vw);user-select:text;overscroll-behavior:contain}
+#privacy a {display:inline-block;color:var(--red);font:bold 15px/1.5 var(--type);text-underline-offset:.22em}
+#lobbyPrivacy,#statsPrivacy {display:block;font:14px var(--type);margin-top:10px}
+@media (max-width:480px) {
+  #privacy {padding:24px 21px}
+  #privacy h2 {font-size:23px}
+}
 dialog button {display:inline-block;font-weight:bold;text-decoration:underline;text-underline-offset:.25em;padding:9px 0;margin-right:20px}
 dialog button:hover,dialog :focus-visible {color:var(--red)}
 dialog .close {position:absolute;top:8px;right:10px;width:44px;height:44px;font:30px/1 var(--type);text-decoration:none;padding:0;margin:0}
@@ -106,6 +120,9 @@ dialog .close {position:absolute;top:8px;right:10px;width:44px;height:44px;font:
 #lobby textarea,#words {display:block;touch-action:auto;user-select:text;font:15px/1.32 var(--type);border-radius:0}
 #lobby textarea {width:100%;resize:vertical;border:1px solid #4742389c;background:#f2ecdc66;color:#221d18;padding:8px}
 #lobby label {margin-top:15px;display:block;font-weight:bold}
+#lobby #ipWarning {display:flex;align-items:flex-start;gap:11px;margin:12px 0;cursor:pointer;font:600 15px/1.45 'Segoe UI',sans-serif;color:#722219}
+#allowDirect {flex:none;width:19px;height:19px;margin:2px 0 0;accent-color:var(--red);cursor:pointer}
+#listenPublic:disabled {color:var(--ink);opacity:.5;cursor:default;text-decoration:none}
 .keys {display:grid;grid-template-columns:1fr auto;line-height:27px}
 .keys dd {margin:0;text-align:right;font-weight:bold;color:var(--red)}
 .mouse-setting {display:flex;align-items:center;gap:12px;font-size:14px;letter-spacing:-.03em}
@@ -166,6 +183,7 @@ dialog .close {position:absolute;top:8px;right:10px;width:44px;height:44px;font:
 <body>
   <canvas id="view" aria-label="First-person cardboard maze"></canvas>
   <main id="menu">
+    <button id="privacyInfo" aria-haspopup="dialog">Privacy &amp; disclaimer</button>
     <div id="statsChoice" hidden>
       <label><input type="checkbox" id="shareStats"> Share play stats</label>
       <button id="statsInfo" aria-label="About play statistics" aria-haspopup="dialog">?</button>
@@ -192,6 +210,16 @@ dialog .close {position:absolute;top:8px;right:10px;width:44px;height:44px;font:
       </div>
     </div>
   </main>
+  <dialog id="privacy" aria-labelledby="privacyTitle">
+    <button id="closePrivacy" class="close" aria-label="Close privacy notice">×</button>
+    <h2 id="privacyTitle">Privacy &amp; disclaimer</h2>
+    <p><strong>Solo.</strong> GitHub Pages receives your IP address when you load the game online. Playing alone keeps the maze in your browser. The game remembers mouse sensitivity on this device and mute settings in this tab.</p>
+    <p><strong>Multiplayer.</strong> Direct WebRTC connections can expose your IP address to another player, even before you enter the maze. Public searches use PeerJS Cloud and Google STUN. Invite codes can contain network details. Share them only with trusted friends.</p>
+    <p><strong>Whispers.</strong> The host runs the game and can read all chat. Other players may record what you share. Keep personal information out of chat. Leave through the main menu at any time.</p>
+    <p><strong>Play stats.</strong> Off by default. If enabled, ChatGPT Sites and Cloudflare process play events to count daily totals. Uncheck “Share play stats” to stop and clear the saved choice and date.</p>
+    <p><strong>Before playing.</strong> Expect tight spaces, sudden sounds and scares. Stop if you feel unwell. This experimental game comes as is. Availability and player conduct cannot be guaranteed. Your statutory rights remain intact.</p>
+    <a href="https://github.com/micha42-dot/cardboard-hell/blob/main/docs/README.md" target="_blank" rel="noopener noreferrer">Full privacy notice &amp; liability terms on GitHub ↗</a>
+  </dialog>
   <dialog id="statsHelp" aria-labelledby="statsTitle">
     <button id="closeStats" class="close" aria-label="Close play statistics">×</button>
     <h2 id="statsTitle">Share play stats</h2>
@@ -199,6 +227,7 @@ dialog .close {position:absolute;top:8px;right:10px;width:44px;height:44px;font:
     <p>If you opt in, this browser saves your choice and the last day you started a run. It sends the day, whether it’s your first start today, solo or co-op role, the five-minute milestone, active play time and how the run ended.</p>
     <p>The counter runs on ChatGPT Sites with Cloudflare. It stores daily totals only. It receives no chat, invite codes or player IDs. Like any web service, the host processes your network address to deliver requests.</p>
     <p>Uncheck “Share play stats” in the menu to stop sharing and clear the saved choice and date. You can play either way.</p>
+    <button id="statsPrivacy" aria-haspopup="dialog">Privacy &amp; disclaimer</button>
   </dialog>
   <dialog id="help" class="controls" aria-labelledby="helpTitle">
     <button id="closeHelp" class="close" aria-label="Close controls">×</button>
@@ -227,7 +256,11 @@ dialog .close {position:absolute;top:8px;right:10px;width:44px;height:44px;font:
     <button id="dismiss" class="close" aria-label="Close">×</button>
     <h2 id="lobbyTitle">Play with friends</h2>
     <p id="guide" role="status"></p>
-    <button id="listenPublic" hidden>Start listening</button>
+    <label id="ipWarning" hidden>
+      <input type="checkbox" id="allowDirect" autocomplete="off">
+      <span>I understand that a stranger may see my IP address as soon as the search starts.</span>
+    </label>
+    <button id="listenPublic" disabled hidden>Start listening</button>
     <div id="inviteActions">
       <button id="host">Create invite</button>
       <button id="guest">Join with code</button>
@@ -244,6 +277,7 @@ dialog .close {position:absolute;top:8px;right:10px;width:44px;height:44px;font:
     </form>
     <button id="another" hidden>Invite one more</button>
     <button id="ready" hidden>Continue</button>
+    <button id="lobbyPrivacy" aria-haspopup="dialog">Privacy &amp; disclaimer</button>
   </dialog>
   <div id="play" hidden>
     <div id="notice" role="status"></div>
@@ -7089,7 +7123,9 @@ globalThis.setupLobby=function(activate) {
     catch {$('copyCode').textContent='Select and copy manually'}
   };
   function reset() {
-    for(const id of ['outgoing','incoming','inviteActions','another','ready','listenPublic']) show(id,false);
+    for(const id of ['outgoing','incoming','inviteActions','another','ready','listenPublic','ipWarning']) show(id,false);
+    $('allowDirect').checked=false;
+    $('listenPublic').disabled=true;
     $('paste').value=$('code').value='';
     $('paste').placeholder='';
     $('submitCode').disabled=false;
@@ -7106,13 +7142,13 @@ globalThis.setupLobby=function(activate) {
     for(const link of active) link.pc.close();
     room=transport=selected=null;
     publicMode=false;
+    reset();
   }
   modal.oncancel=cancel;
   $('dismiss').onclick=()=>{cancel();modal.close()};
   function begin() {
     reset();
     $('ready').textContent='Continue';
-    $('listenPublic').textContent='Start listening';
     modal.showModal();
   }
   function ready() {
@@ -7249,7 +7285,7 @@ globalThis.setupLobby=function(activate) {
     begin();
     $('lobbyTitle').textContent='Play with friends';
     if(!window.RTCPeerConnection) return guide('This browser does not support WebRTC.');
-    guide('Best on the same Wi-Fi. Share codes only with friends you trust. Direct connections may reveal your network address.');
+    guide('Best on the same Wi-Fi. Invite codes and direct connections can reveal your IP address. Share codes only with friends you trust. The host can read all whispers.');
     show('inviteActions');
   };
   $('guest').onclick=()=>{
@@ -7313,14 +7349,22 @@ globalThis.setupLobby=function(activate) {
     }
   }
   const address=window.matchServer || document.querySelector?.('meta[name="match-server"]')?.content;
-  function searchFailed(message) {
-    cancel();reset();
-    guide(message);
-    $('listenPublic').textContent='Listen again';
+  function offerSearch(error) {
+    reset();
+    guide((error?error+' ':'')+'PeerJS Cloud and Google STUN help you connect directly to one or two strangers. The host can read all whispers. Choose solo play to keep your IP address private from other players.');
+    $('listenPublic').textContent=error?'Listen again':'Start listening';
+    show('ipWarning');
     show('listenPublic');
   }
+  function searchFailed(message) {
+    cancel();
+    offerSearch(message);
+  }
+  $('allowDirect').onchange=()=>{
+    $('listenPublic').disabled=!$('allowDirect').checked;
+  };
   $('listenPublic').onclick=()=>{
-    if(publicMode || committed) return;
+    if(publicMode || committed || !modal.open || $('ipWarning').hidden || !$('allowDirect').checked) return;
     reset();publicMode=true;
     const current=++attempt;
     guide('Listening for someone else…');
@@ -7353,8 +7397,7 @@ globalThis.setupLobby=function(activate) {
     }
     $('lobbyTitle').textContent='Find someone';
     if(!window.RTCPeerConnection) return guide('This browser does not support WebRTC.');
-    guide('Meet one or two strangers. PeerJS Cloud and Google STUN help you connect. Direct connections may reveal your IP address to other players. One player hosts the game and can read whispers.');
-    show('listenPublic');
+    offerSearch();
   };
   show('modes');
 };
@@ -7660,6 +7703,12 @@ globalThis.makePlayStats=function() {
 (() => {
   const $ = s=>document.querySelector(s);
   const view=$('#view'), menu=$('#menu'), play=$('#play'), audio=CardboardAudio;
+  const privacy=$('#privacy');
+  for(const id of ['#privacyInfo','#lobbyPrivacy','#statsPrivacy']) $(id).onclick=()=>{
+    privacy.showModal();
+    privacy.scrollTop=0;
+  };
+  $('#closePrivacy').onclick=()=>privacy.close();
   // The scene is multisampled before the depth-of-field pass.
   const gl=view.getContext('webgl2',{alpha:false, antialias:false});
   if (!gl) {
@@ -8180,7 +8229,7 @@ globalThis.makePlayStats=function() {
   addEventListener('blur',pause);
   document.addEventListener('visibilitychange',()=>{ if (document.hidden) pause() });
   addEventListener('keydown',e=>{
-    if($('#lobby').open || $('#help').open || $('#statsHelp').open) return;
+    if(privacy.open || $('#lobby').open || $('#help').open || $('#statsHelp').open) return;
     if(state!=='play' && (e.code==='ArrowDown' || e.code==='ArrowUp')) {
       const buttons=[...document.querySelectorAll((state==='end'?'#end':'#menu')+' .choice')]
         .filter(el=>el.offsetWidth && !el.disabled);
