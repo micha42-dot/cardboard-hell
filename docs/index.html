@@ -134,7 +134,7 @@ dialog .close {position:absolute;top:8px;right:10px;width:44px;height:44px;font:
 #notice {top:8%;opacity:0;transition:opacity .23s;letter-spacing:-.025em}
 #notice.show {opacity:1}
 #paperActions {bottom:10%}
-#paperActions button,#speak,#listen {font:inherit;text-shadow:inherit;padding:12px;pointer-events:auto}
+#paperActions button,#speak,#listen,#holdBreath {font:inherit;text-shadow:inherit;padding:12px;pointer-events:auto}
 #paperActions button:hover,#speak:hover {text-decoration:underline;text-underline-offset:.32em}
 #whisper {bottom:10%;width:min(475px,87vw)}
 #lines div {overflow-wrap:anywhere;margin:5px auto;white-space:pre-wrap}
@@ -171,11 +171,16 @@ dialog .close {position:absolute;top:8px;right:10px;width:44px;height:44px;font:
   #pause {top:4vh;right:5vw}
   #mark {bottom:8vh;right:6vw}
   #behind {bottom:calc(8vh + 58px);right:6vw}
+  #holdBreath {bottom:calc(8vh + 1px);right:calc(6vw + 52px);min-height:44px;touch-action:none;-webkit-touch-callout:none}
+  #holdBreath:active {opacity:.62}
   #listen {top:4vh;left:4vw}
   #whisper,#paperActions {bottom:max(21%,128px)}
 }
 @media (prefers-reduced-motion:reduce) {
   * {animation:none!important;transition:none!important}
+}
+@media (pointer:coarse) and (max-width:360px) {
+  #holdBreath {right:4vw;bottom:calc(8vh + 108px)}
 }
 
 </style>
@@ -236,6 +241,7 @@ dialog .close {position:absolute;top:8px;right:10px;width:44px;height:44px;font:
       <dt>Move</dt><dd>W A S D</dd>
       <dt>Look around</dt><dd>Mouse</dd>
       <dt>Scramble</dt><dd>Shift</dd>
+      <dt>Hold your breath</dt><dd>Space</dd>
       <dt>Look back</dt><dd>Q</dd>
       <dt>Mark a wall</dt><dd>E</dd>
       <dt>Pick up, cut, tear or climb</dt><dd>R</dd>
@@ -245,7 +251,8 @@ dialog .close {position:absolute;top:8px;right:10px;width:44px;height:44px;font:
       <dt>Mute sound</dt><dd>M</dd>
       <dt>Pause</dt><dd>Esc</dd>
     </dl>
-    <p class="touch-help">Drag to look around. Move with the left thumb stick. Tap a prompt to interact.</p>
+    <p class="touch-help">Drag to look around. Move with the left thumb stick. Press and hold “Hold breath” to stay quiet. Tap a prompt to interact.</p>
+    <p>Stay still while holding your breath. Let go when your heart starts pounding. Wait too long and they’ll hear you gasp. Scrambling leaves you short of air.</p>
     <p>Find a yellow box cutter. Cut a slit in thin cardboard, then tear it open by hand. Check the floor and ceiling for weak spots you can climb through.</p>
     <label class="mouse-setting">Mouse sensitivity
       <input type="range" min="25" max="250" step="5" value="100" id="sensitivity">
@@ -295,6 +302,7 @@ dialog .close {position:absolute;top:8px;right:10px;width:44px;height:44px;font:
     </div>
     <div id="touch">
       <button id="listen" aria-label="Listen for the outside">Listen</button>
+      <button id="holdBreath">Hold breath</button>
       <button id="pause" class="icon" aria-label="Pause"><svg viewBox="0 0 24 24"><path d="M8 5v14m8-14v14" stroke-width="4"/></svg></button>
       <div id="stick"><i></i></div>
       <button id="mark" class="icon" aria-label="Mark wall"><svg viewBox="0 0 24 24"><path d="m5 5 14 14m0-14L5 19" stroke-width="4"/></svg></button>
@@ -728,6 +736,7 @@ globalThis.CardboardAudio = (() => {
   let cueId,cueMask=0,crawl=0,echoAt=0,nextEcho=0;
   let ceiling,sheet,remoteSheet,overheadLast=false,nextScuff=0,climb;
   let distant,signalSource,signalGain,signal,nextSignal,lastSignal,quietUntil=0;
+  let breath,pulse,heart,nextBreath=0,nextBeat=0,inward=true,heldAt,lastGasp=0;
   const taps=[.815,1.756,2.717,3.664,4.646,5.641,6.553,7.708];
   const drags=[8.72,9.34,10.22,10.73,11.63,12.25];
   const pick=a=>a[Math.floor(Math.random()*a.length)];
@@ -736,7 +745,7 @@ globalThis.CardboardAudio = (() => {
     if(!ctx) return;
     clearTimeout(sleepTimer);
     const quiet=paused || muted;
-    if(quiet) crawl=echoAt=0;
+    if(quiet) {crawl=echoAt=0;stopBody()}
     bus.gain.setTargetAtTime(quiet?0:.84,ctx.currentTime,.016);
     if(quiet) sleepTimer=setTimeout(()=>ctx.suspend().catch(()=>{}),115);
     else ctx.resume().catch(()=>{});
@@ -829,6 +838,83 @@ globalThis.CardboardAudio = (() => {
       gain.connect(position).connect(clip===air?airBus:bus);
     }
     sample.start(t,offset,duration);
+    return {sample,volume:gain.gain,end};
+  }
+  function fade(sound) {
+    if(!sound || sound.end<=ctx.currentTime) return;
+    const now=ctx.currentTime,{sample,volume}=sound;
+    if(volume.cancelAndHoldAtTime) volume.cancelAndHoldAtTime(now);
+    else {
+      const current=volume.value;
+      volume.cancelScheduledValues(now);
+      volume.setValueAtTime(current,now);
+    }
+    volume.setTargetAtTime(0,now,.016);
+    sample.stop(now+.08);
+  }
+  function stopBody() {
+    fade(breath);fade(pulse);
+    for(const peer of peers.values()) fade(peer.intake);
+    peers.clear();
+    heldAt=breath=pulse=undefined;
+    nextBeat=nextBreath=0;inward=true;
+  }
+  // Two short, damped pressure impulses. The second valve closure is
+  // lighter and higher. Nothing loops or keeps time outside update().
+  function heartbeat() {
+    const clip=ctx.createBuffer(1,6720,16000),pcm=clip.getChannelData(0);
+    let tissue=0;
+    for(let i=0;i<pcm.length;i++) {
+      const second=i>=3280,t=(second?i-3280:i)/16000;
+      const phase=t*(second?506:365)+1.4*(1-Math.exp(-91*t));
+      const decay=Math.exp(-(second?39:28)*t)*(1-Math.exp(-215*t));
+      tissue=.89*tissue+.11*(Math.random()-.5);
+      pcm[i]=(second?.15:.21)*decay*(Math.sin(phase)+.38*Math.sin(1.58*phase)+1.3*tissue);
+    }
+    return clip;
+  }
+  function intake(level,pan,blocked=false) {
+    // Keep the quick intake only, before the rough tail of the recording.
+    return play(3.536,.502,level,1.18+.07*Math.random(),pan,blocked?1040:3250,animals,0,.037);
+  }
+  function breathing(now,{holding,strain=0,gasp=0},motion,rush) {
+    const forced=gasp>lastGasp;
+    lastGasp=Math.max(lastGasp,gasp);
+    if(holding && !forced) {
+      if(heldAt==null) {
+        fade(breath);breath=null;
+        heldAt=now;nextBeat=now;
+      }
+      if(strain>0 && now>=nextBeat) {
+        heart??=heartbeat();
+        const k=Math.min(1,strain);
+        pulse=play(0,heart.duration,.15+.42*k,.92+.11*k+.04*Math.random(),-.036,205,heart);
+        nextBeat=now+.78-.32*k+.045*Math.random();
+      }
+      return;
+    }
+    if(forced || heldAt!=null) {
+      fade(pulse);pulse=null;
+      if(forced) {
+        fade(breath);
+        breath=intake(.64,.02);
+        nextBreath=now+.74;inward=false;
+        quietUntil=Math.max(quietUntil,now+1.6);
+      } else {
+        if(now-heldAt>.2) breath=play(14.75,.74,6.6,.68,-.026,2060,buffer,0,.17);
+        nextBreath=now+1.75;inward=true;
+      }
+      heldAt=undefined;
+    }
+    if(now<nextBreath) return;
+    // Close, quiet air at the nose. Leave an uneven rest after exhaling.
+    const effort=.34*motion+.66*rush;
+    const level=(.88+.24*Math.random()+.39*effort)*(signal || listenCooldown>0?.58:1);
+    const rate=.51+.09*Math.random()+.22*effort;
+    breath=inward?play(13.125,.49,8.2*level,rate,.018,2600,buffer,0,.14):
+      play(14.75,.74,5.9*level,rate+.05,-.026,2050,buffer,0,.18);
+    nextBreath=now+(inward?1.38:2.55)+Math.random()*.43-(inward?.46:1.04)*effort;
+    inward=!inward;
   }
   function atmosphere(now,room,motion,threat) {
     // Overlap unequal windows of a continuous air recording. Never loop
@@ -958,17 +1044,21 @@ globalThis.CardboardAudio = (() => {
     }
   }
   function update(dt,motion,room,phase,stalker,others=[],scene,rush=0,stand=0,terrain) {
-    if(!ctx || muted || paused || ctx.state!=='running') return;
+    if(!ctx || muted || paused || ctx.state!=='running') {
+      if(terrain?.gasp!=null) lastGasp=terrain.gasp;
+      return;
+    }
     const now=ctx.currentTime;
     if(stalker?.caught) {
       crawl=echoAt=0;
       cueId=lastHand=lastClaw=lastCall=undefined;
-      if(!caught) play(17,1.68,.46,.91,0,3500);
+      if(!caught) {stopBody();play(17,1.68,.46,.91,0,3500)}
       caught=true;
       return;
     }
     caught=false;
     atmosphere(now,room,motion,scene?.level||stalker?.level||0);
+    if(terrain?.holding!=null) breathing(now,terrain,motion,rush);
     rustle(scene);
     const overhead=others.some(p=>p.elevation>.6 && p.horizontal<1.6);
     terrainNoise(now,terrain,motion,!scene && !(stalker?.level>.2) && !echoAt && !overhead && !signal);
@@ -993,9 +1083,24 @@ globalThis.CardboardAudio = (() => {
       play(pick(drags),.45,(.29+.08*rush)*motion,.93+.18*Math.random()+.09*rush,Math.sin(phase)*.12,3200);
       nextDrag=now+(1.6+Math.random()*2.9)/(1+1.35*rush);
     }
+    for(const [id,peer] of peers) if(!others.some(q=>q.id===id)) {
+      fade(peer.intake);
+      peers.delete(id);
+    }
     for(const p of others) {
       const stroke=Math.floor(p.phase/Math.PI),height=Math.round((p.lift??p.lane??0)*2);
       const prev=peers.get(p.id),pull=prev && height!==prev.height;
+      const gasp=p.gasp||0;
+      let heard=prev?.intake;
+      if(heard?.end<=now) heard=null;
+      if(p.holding && heard) {fade(heard);heard=null}
+      const fresh=prev && gasp>prev.gasp && !p.holding && p.level>.04 && p.horizontal<7;
+      if(fresh || heard) {
+        if(!peerPanners.has(p.id)) peerPanners.set(p.id,spatialSource());
+        const source=peerPanners.get(p.id);
+        place(source,p);
+        if(fresh) heard=intake(.48*p.level,source,p.blocked);
+      }
       if(prev && (pull || (prev.stroke!==stroke && p.motion>.1))) {
         let pan=p.pan;
         if(Math.abs(p.elevation)>.05 && p.level>.04) {
@@ -1006,7 +1111,7 @@ globalThis.CardboardAudio = (() => {
         if(pull) play(pick(drags),.39,.33*p.level,.82+.12*Math.random(),pan,p.blocked?1100:2250);
         else tap(.36*p.level*p.motion,pan,.9-.22*(p.stand||0),p.blocked?1380:5500);
       }
-      peers.set(p.id,{stroke,height});
+      peers.set(p.id,{stroke,height,gasp,intake:heard});
     }
     if(!stalker?.level) lastClaw=lastCall=undefined;
     else {
@@ -1167,7 +1272,7 @@ globalThis.CardboardAudio = (() => {
       lastNoise=nextSignal=signal=climb=undefined;
       requested=overheadLast=false;
       listenCooldown=nextScuff=quietUntil=0;
-      airIn=5;peers.clear();
+      airIn=5;lastGasp=0;stopBody();
     },
     pullTape(second){play(second?12.41:12.22,.72,.44,1.47,second?.17:-.14,4700,voices)},
     mute(value){muted=value;sync()},
@@ -2513,9 +2618,18 @@ globalThis.makeHunt = function (world,kind=nextCreature(),random=Math.random,ela
   function hatchExit() {
     if(!clear && target?.next && (target.next.lane||0)!==hunter.lane) return target.next;
   }
-  let tracking;
+  let tracking,quietFor=0,wasGasping=false;
   function update(dt,p,group,eligible=true) {
     time+=dt;
+    const gasp=!!p.gasping;
+    if(gasp && !wasGasping) {
+      // Only a recent nearby sound can answer during the opening minutes.
+      // A sharp breath never brings the first sighting forward.
+      if(!hunter && echo && time-echo.call.at<8 && dist(echo,p)<5.5 && random()<.45)
+        nextSound=Math.min(nextSound,Math.max(time+1.2,echo.call.at+4.4));
+      if(hunter && eligible && !lure) {nextCall=age;planIn=0}
+    }
+    wasGasping=gasp;
     const sound=world.noise;
     if(sound && sound.id!==heard) {
       heard=sound.id;
@@ -2545,6 +2659,7 @@ globalThis.makeHunt = function (world,kind=nextCreature(),random=Math.random,ela
     planIn-=dt;
     if(group && tracking!==p.id) {
       tracking=p.id;
+      quietFor=0;
       target=null;
       clear=false;
       contact=planIn=0;
@@ -2585,7 +2700,11 @@ globalThis.makeHunt = function (world,kind=nextCreature(),random=Math.random,ela
     hunter.pan=Math.sin(angle);
     hunter.front=Math.cos(angle);
     hunter.seen=!lure && clear && gaze>.64 && range<11 && !behindWall(p,hunter);
-    if(age>=nextFeint && hunter.seen && range>2.65 && range<7.6) {
+    // Holding still masks breathing, never movement, a blade or direct contact.
+    const quiet=p.holding && !gasp && p.motion<.08 && p.lift==null &&
+      !lure && time>alertUntil && range>.92;
+    quietFor=quiet?quietFor+dt:0;
+    if(!quiet && !gasp && age>=nextFeint && hunter.seen && range>2.65 && range<7.6) {
       feint={x:hunter.x,z:hunter.z,dx:(p.x-hunter.x)/range,dz:(p.z-hunter.z)/range,
         length:range-1.17,travel:0,speed:7.8+random()*3.7};
       hunter.call=soundAt(age,1.08);
@@ -2606,7 +2725,7 @@ globalThis.makeHunt = function (world,kind=nextCreature(),random=Math.random,ela
 
     // At first it follows at a distance. Later it closes in, but a player
     // crawling at full speed can pull away. It catches up on long stretches.
-    const stalking=age<patience;
+    const stalking=age<patience && !gasp;
     const hold=lure?0:stalking ? 5.4-age*.11 : clear ? .43 : 0;
     const back=!lure && stalking && clear && range<2.3;
     const rhythm=[.13*Math.sin(hunter.phase*2),.28*Math.cos(age*4.3),
@@ -2618,23 +2737,35 @@ globalThis.makeHunt = function (world,kind=nextCreature(),random=Math.random,ela
     if(lure) {
       hunter.action='investigate';
       pace=kind===3?3.7:1.55+sound.power;
+    } else if(gasp && !(kind===1 && burst>0)) {
+      // Break a standoff and close the gap along the existing safe route.
+      hunter.action='investigate';
+      freeze=ambush=0;
+      pace=[2.5,3.8,4.4,4.7,3.7][kind];
     } else if(kind===0) {
       // The mourner advances when nobody is watching. Long stares wear off.
-      if(watched && age<patience+8) {
+      if(watched && (quiet || age<patience+8)) {
         hunter.action='watch';pace=0;
       } else {
-        hunter.action='follow';pace*=watched?.67:1.82;
+        hunter.action='follow';pace*=watched?.67:quiet?.76:1.82;
       }
     } else if(kind===1) {
-      // The stag gathers itself before a real straight-line charge.
-      if(clear && !stalking && range>1.3 && range<7 && recover<=0) {
+      // The stag needs movement to pick up a silent target. Once it braces
+      // it follows through even if the player stops dead.
+      if(quiet && burst<=0) {
+        hunter.action='scent';pace*=.2;
+      } else if(clear && !stalking && range>1.3 && range<7 && recover<=0) {
         ambush=.65;burst=1.66;recover=6;nextCall=age;
       }
       if(ambush>0) {hunter.action='brace';pace=0}
       else if(burst>0 && clear) {hunter.action='charge';pace=5.8}
     } else if(kind===2) {
       // The nest listens for a moving crawler and searches in short bursts.
-      if(still>.35 && still<4.2 && time>alertUntil) {
+      if(quiet && clear && quietFor>.65 && quietFor<2.7 && range<7) {
+        // Back down the passage, still facing the last sound. The same
+        // short collision-checked steps below also stop us at a wall.
+        hunter.action='withdraw';pace=-1.24;
+      } else if(quiet || (still>.35 && still<4.2 && time>alertUntil)) {
         hunter.action='listen';pace=0;
       } else {
         hunter.action='skitter';pace*=Math.sin(age*4.65)>.19?2.36:.42;
@@ -2645,15 +2776,16 @@ globalThis.makeHunt = function (world,kind=nextCreature(),random=Math.random,ela
         ambush=1.85+random()*2.65;recover=11;
       }
       if(ambush>0 && !clear) {hunter.action='hide';pace=0}
+      else if(quiet && clear && range<3.6) {hunter.action='wait';pace=0}
       else if(clear && range<3.6) {hunter.action='snap';pace*=2.38}
     } else {
       // The ceiling walker dives at eye contact and follows the sound of movement.
       hunter.action=p.motion>.2||exposed?'dive':'feel';
-      pace*=exposed?2.36:p.motion>.2?1.44:.58;
+      pace*=exposed?2.36:p.motion>.2?1.44:quiet?.12:.58;
     }
-    let step=Math.min(Math.max(0,range-hold),dist(hunter,target),dt*pace);
+    let step=pace<0?dt*pace:Math.min(Math.max(0,range-hold),dist(hunter,target),dt*pace);
     if(freeze>0) step=0;
-    if(back) step=-Math.min(dt*1.52,2.3-range);
+    if(back && !quiet) step=-Math.min(dt*1.52,2.3-range);
     // At a vertical edge the next two nodes have equal XZ coordinates.
     // Centre on the hole before reaching up or dropping down through it.
     const exit=hatchExit();
@@ -4957,8 +5089,23 @@ globalThis.makeActors = function () {
       weight=free;
       hook=hang*(.28+.28*(cam.rush||0));
     }
+    // Strain fades over the first exhale. Offset the two hands slightly
+    // in both frequency and phase, leaving deliberate actions untouched.
+    const time=cam.time??0;
+    const strain=w || cam.grip || cam.reduced?0:smooth(cam.strain||0)*(1-smooth(brace/.23));
+    let wristLift=0,arch=0;
+    if(strain) {
+      const twitch=sin((50+1.6*s)*time+.58*sin(5.3*time+s))+.36*sin(67*time+2*s);
+      const free=max(smooth((lift-.11)/.66),smooth((stand-.66)/.28));
+      const planted=strain*(1-free)*(1-smooth(stand/.4));
+      wristLift=planted*(.0021+.0011*twitch);
+      arch=planted*(.83+.29*twitch);
+      hook+=strain*free*(.047+.017*twitch);
+      twist+=strain*free*.014*twitch;
+    }
     const u=cos(tilt),v=sin(tilt),c=cos(twist),d=sin(twist),cr=cos(roll),sr=sin(roll);
     const hand=(x,y,z,w,h=w,tone=1)=>{
+      if(wristLift && z<.076) y+=wristLift*(1-smooth(z/.076));
       if(twist) {const r=x*c-y*d;y=x*d+y*c;x=r}
       const f=z*u-y*v;
       const dy=y*u+z*v,dz=f*cos(turn)+x*sin(turn);
@@ -5015,12 +5162,12 @@ globalThis.makeActors = function () {
     if(s<0) {
       for(const z of [.89,.917]) tube([fore(z,.031,.024),fore(z+.01,.0307,.0238)],3,32);
     }
-    palm(hand,s,lift*(1-weight),cam.time,fore,brace,step.travel,hook,point,grabbing,hatch,holding);
+    palm(hand,s,lift*(1-weight),time,fore,brace,step.travel,hook,point,grabbing,hatch,holding,arch);
   }
 
   // The thumb branches from the radial edge of the palm. All five fingers
   // share their first row of vertices with the hand, including the webbing.
-  function palm(hand,s,lift,time,fore,brace,travel,hook,pointing,grabbing,hatch,holding) {
+  function palm(hand,s,lift,time,fore,brace,travel,hook,pointing,grabbing,hatch,holding,arch) {
     const faces=[], verts=[];
     function vertex(position,u,v,tone) {
       // The soft pads yield at the liner. Only the part of a fingertip
@@ -5170,6 +5317,7 @@ globalThis.makeActors = function () {
       const mcp=curl*([.037,.091,.147,.206,.113][finger]+.019*sin(time*1.6+finger+s))+grasp*(.38+.06*finger);
       const pip=curl*[.255,.359,.51,.603,.13][finger]+grasp*1.21;
       const dip=curl*[.115,.17,.22,.257,.32][finger]+grasp*.71;
+      const flex=arch && !big?arch*[.0031,.004,.0044,.0035][finger]*(1+.17*sin(46*time+finger+s)):0;
       let prevT=0,along=0,drop=0;
       for(const [t,w,h,y,tone] of profile) {
         const row=[[],[]];
@@ -5180,9 +5328,16 @@ globalThis.makeActors = function () {
         drop+=length*sin(angle);
         prevT=t;
         const blend=smooth(t/.215);
-        const roll=mcp+pip*smooth((t-.38)/.125)+dip*smooth((t-.65)/.114);
+        let roll=mcp+pip*smooth((t-.38)/.125)+dip*smooth((t-.65)/.114);
         const tip=smooth((t-.63)/.25);
-        const bend=y+tip*(.847*radius-.0076)-drop;
+        let bend=y+tip*(.847*radius-.0076)-drop;
+        // Arch each middle knuckle a few millimetres. Rotate skin rings
+        // along the bend and stop before the pad so it cannot skate.
+        if(flex && t<.82) {
+          const span=t<.44?.44:-.38,q=t<.44?t/span:(t-.82)/span;
+          bend+=flex*smooth(q);
+          roll-=Math.atan(flex*6*q*(1-q)/(d*span));
+        }
         const plane=big?-.535+.195*smooth((t-.48)/.25)+.179*curl:spread/d;
         const ca=cos(plane),sa=sin(plane);
         for(let j=0;j<=8;j++) {
@@ -6610,6 +6765,33 @@ globalThis.makeRenderer = function (gl, m) {
 
 </script>
   <script>
+// Both solo play and the co-op host spend the same reserve. Tapping the
+// key buys only the air actually recovered between holds.
+globalThis.makeBreath=function() {
+  let air=8,locked=false,recovery=0,gasp=0;
+  return function step(dt,pressed=false,scrambling=false) {
+    recovery=Math.max(0,recovery-dt);
+    if(!pressed) locked=false;
+    if(pressed && recovery>0) locked=true;
+    let holding=!!pressed && !locked;
+    if(holding) {
+      air=Math.max(0,air-dt*(scrambling?2.9:1));
+      if(air<1e-6) {
+        holding=false;
+        locked=true;
+        recovery=1.5;
+        gasp++;
+      }
+    } else if(scrambling) {
+      // Sprinting on its own must never trigger the forced intake.
+      if(air>3.5) air=Math.max(3.5,air-1.9*dt);
+      else air=Math.min(3.5,air+.65*dt);
+    } else air=Math.min(8,air+1.5*dt);
+    const strain=holding?Math.max(0,1-air/3):0;
+    return {holding,strain,gasp,gasping:recovery>0};
+  };
+};
+
 // Shared simulation for local WebRTC, private LAN and matched rooms.
 globalThis.makeSession=function(token) {
   const players=new Map(), marks=new Set();
@@ -6660,7 +6842,9 @@ globalThis.makeSession=function(token) {
   }
   function spawn(id) {
     const z=[0,-2.55,-5.1].find(z=>[...players.values()].every(p=>p.dead || p.lane || Math.abs(z-p.z)>1.26)) ?? 0;
-    return {id,x:0,z,lane:0,yaw:0,heading:0,pitch:0,motion:0,phase:0,distance:0,paused:false,dead:false,ticks:0};
+    const breathe=makeBreath();
+    return {id,x:0,z,lane:0,yaw:0,heading:0,pitch:0,motion:0,phase:0,distance:0,paused:false,dead:false,ticks:0,
+      breathe,breath:breathe(0)};
   }
   function remove(key) {
     if(whisper?.pair.includes(players.get(key))) whisper=null;
@@ -6676,6 +6860,11 @@ globalThis.makeSession=function(token) {
     for(const [key,p] of players) if(Date.now()-p.last>15000) remove(key);
     const active=[...players.values()].filter(p=>!p.dead && !p.paused);
     if(!active.length) return;
+    for(const p of active) {
+      p.breath=p.breathe(.05,p.hold,p.scramble);
+      p.holding=p.breath.holding;
+      p.gasping=p.breath.gasping;
+    }
     const ready=active.filter(p=>++p.ticks>=6000);
     const group=ready.length?ready:active;
     world.observe(.05,active.filter(onBase));
@@ -6684,7 +6873,13 @@ globalThis.makeSession=function(token) {
       const cost=p=>{
         const d=Math.hypot(monster.x-p.x,floor(monster)-floor(p),monster.z-p.z);
         const detour=(monster.lane||0)!==p.lane;
-        return d+(detour?6:0)-(p===prey?1.4:0);
+        // A gasp draws the hunter toward its source, never to the wrong
+        // end of the maze. A single breath can't break an existing grip.
+        const quiet=p.holding && p.motion<.08 && p.lift==null;
+        const hidden=quiet && d>1.05?[1.9,1,6.8,2.4,1.5][hunt.kind]:0;
+        const heard=p.gasping && d<(detour?4:9)?(detour?2:6):0;
+        const grip=p===prey && monster.grip>0?12:0;
+        return d+(detour?6:0)-(p===prey?1.4:0)+hidden-heard-grip;
       };
       prey=group.reduce((a,b)=>cost(a)<cost(b)?a:b);
     }
@@ -6769,6 +6964,9 @@ globalThis.makeSession=function(token) {
         world.travel({id:p.id,x,z,lane},(Date.now()-p.last)/1000,d);
       p.distance+=d;
       Object.assign(p,{x,z,lane,lift,yaw,heading,pitch,motion,phase,paused:!!paused});
+      p.hold=!paused && msg.hold===true;
+      p.scramble=!paused && msg.scramble===true && motion>.01;
+      if(paused) p.breath=p.breathe(0);
       if(!paused && onBase(p)) world.collect(p);
       if(msg.paper) paperAction(p,msg);
       if(lift==null && Number.isSafeInteger(msg.mark) && msg.mark>(p.mark||0)) {
@@ -6787,12 +6985,13 @@ globalThis.makeSession=function(token) {
     const others=[];
     for(const q of players.values()) if(q!==p && !q.dead) {
       const {id,x,z,lane,lift,heading,phase,motion}=q;
-      others.push({id,x,z,lane,lift,heading,phase,motion:q.paused?0:motion});
+      others.push({id,x,z,lane,lift,heading,phase,motion:q.paused?0:motion,
+        holding:q.breath.holding,gasp:q.breath.gasp});
     }
     const protectedPlayer=p.ticks<6000;
     const soundOnly=protectedPlayer && monster?{...monster,hidden:true,grip:0,caught:false}:monster;
     const result=p.result;p.result=null;
-    send(200,{key,id:p.id,x:p.x,z:p.z,lane:p.lane,lift:p.lift,dead:p.dead,escaped:p.escaped,result,others,monster:soundOnly,
+    send(200,{key,id:p.id,x:p.x,z:p.z,lane:p.lane,lift:p.lift,dead:p.dead,escaped:p.escaped,result,others,monster:soundOnly,breath:p.breath,
       version:world.revision,story:msg.version===world.revision?undefined:world.snapshot(),
       scene:!onBase(p) || (protectedPlayer && !scene?.subtle)?null:scene,chat:conversation(p,msg),prey:prey?.id,
       revision,marks:revision===msg.revision?undefined:[...marks]});
@@ -6882,7 +7081,7 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
   const join=record({join:yes}),leave=record({leave:yes,key:optional(key)});
   const restart=record({restart:yes,key:optional(key)});
   const update=record({...pose,key:optional(key),id:optional(seat),pitch:num(-1.5,1.5),yaw:coord,
-    paused:optional(bool),distance:optional(time),via:optional(record(location)),
+    paused:optional(bool),distance:optional(time),via:optional(record(location)),hold:optional(bool),scramble:optional(bool),
     version:optional(int(-1)),revision:optional(int(-1)),mark:optional(count),
     channel:optional(positive),say:optional(text(140)),paper:optional(oneOf('take','rip','seal')),
     sheet:optional(sheet),paperId:optional(positive)},
@@ -6923,14 +7122,16 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
   const scene=s=>press(s) || seam(s) || double(s);
   const line=record({id:seat,at:count,line:text(140)});
   const chat=record({channel:positive,other:seat,lines:list(3,line)});
-  const other=record({...pose,id:seat,lane});
+  const other=record({...pose,id:seat,lane,holding:optional(bool),gasp:optional(count)});
+  const breath=record({holding:bool,strain:unit,gasp:count,gasping:bool},
+    b=>b.holding?!b.gasping:b.strain===0);
   // Only game actions can produce a system notice. Free text stays in chat.
   const result=oneOf('No box cutter in reach','Box cutter taken','Find a thin divider between tunnels',
     'escape','Pull the cord','Find a box cutter first','Too wide to tape','Climb up','Climb down',
     'Ceiling torn open','Floor torn open','Slit cut','Already sealed','Already open','No more tape or tools',
     'Passage occupied','Find a roll of tape first','Taped shut','Passage open');
   globalThis.validPeerReply=record({...location,key,id:seat,lane,lift:optional(signed),
-    dead:bool,escaped:optional(bool),result:nullable(result),others:list(2,other,p=>p.id),
+    dead:bool,escaped:optional(bool),result:nullable(result),others:list(2,other,p=>p.id),breath:optional(breath),
     monster:nullable(monster),scene:nullable(scene),chat:nullable(chat),prey:optional(seat),
     version:count,revision:count,story:optional(story),marks:optional(list(256,wallMark,k=>k))},
     r=>!r.others.some(p=>p.id===r.id) && (!r.chat || (r.others.some(p=>p.id===r.chat.other) &&
@@ -6943,7 +7144,7 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 // waits for up to two guests. Once paired, all browsers release their IDs
 // and keep only the open WebRTC data channels for the game.
 globalThis.findPlayers=function({token,guide,found,fail}) {
-  const roomId='cardboard-hell-micha42-dot-v1',label='maze-v1';
+  const roomId='cardboard-hell-micha42-dot-v2',label='maze-v2';
   const Peer=loadPeerJS(),waiting=new Set(),timeouts=new Set();
   let peer,stopped=false,paired=false,retries=0,groupTimer,connectTimer;
   const later=(ms,fn)=>{
@@ -7170,8 +7371,23 @@ globalThis.setupLobby=function(activate) {
     else $('go').focus();
   };
   function hostRoom() {
-    room=makeSession(token);seed=room.seed;transport=local;
-    clock=setInterval(()=>room.tick(),50);
+    const session=makeSession(token);
+    // Browsers can coalesce timers in an unfocused tab. Use elapsed time
+    // and finish any due steps before processing the next input. Bound the
+    // work when a laptop wakes up after a long sleep.
+    const now=()=>globalThis.performance?.now()??Date.now();
+    let last=now();
+    function advance() {
+      const current=now();
+      last=Math.max(last,current-1500);
+      while(current-last>=50) {
+        last+=50;
+        session.tick();
+      }
+    }
+    room={exchange(data,reply){advance();session.exchange(data,reply)}};
+    seed=session.seed;transport=local;
+    clock=setInterval(advance,50);
   }
   function local(data) {
     return new Promise((resolve,reject)=>room.exchange(data,(status,reply={})=>{
@@ -7405,8 +7621,8 @@ globalThis.setupLobby=function(activate) {
 </script>
   <script>
 globalThis.makeCoop=function(onMessage,onLoss,transport) {
-  let key,id,timer,firstPose,revision=-1,mark=0,paperId=0,busy=false,failures=0,leaving=false;
-  let peers=[],monster,scene,chat,pending,dead=false,state,via,escaped=false,paper,version=-1;
+  let key,id,timer,firstPose,due=0,revision=-1,mark=0,paperId=0,busy=false,failures=0,leaving=false;
+  let peers=[],monster,scene,chat,pending,dead=false,state,via,escaped=false,paper,version=-1,breath;
   const post=transport || (async data=>{
     const response=await fetch(location.pathname,{method:'POST',
       headers:{'Content-Type':'application/json'},body:JSON.stringify(data),
@@ -7420,6 +7636,7 @@ globalThis.makeCoop=function(onMessage,onLoss,transport) {
     revision=r.revision;
     dead=r.dead;
     escaped=r.escaped;
+    breath=r.breath;
     version=r.version;
     if(r.marks || r.story || r.result) onMessage(r.marks,r.story,r.result);
     peers=r.others.map(p=>{
@@ -7476,14 +7693,22 @@ globalThis.makeCoop=function(onMessage,onLoss,transport) {
       if(e.message==='410' || e.message==='400' || ++failures>=3) disconnected();
     } finally {
       busy=false;
-      if(key) timer=setTimeout(send,dead?4000:state.paused?550:52);
+      if(key) {
+        const delay=dead?4000:state.paused?550:52;
+        due=Date.now()+delay;
+        timer=setTimeout(send,delay);
+      }
     }
   }
   function update(p,dt,world) {
     if(!state) clearTimeout(firstPose);
     state=p;
     if(p.lift!=null && p.lift!==p.lane) via={x:p.x,z:p.z,lane:p.lane};
-    if(!timer) send();
+    // A rendered frame can arrive before an overdue browser timer.
+    if(!busy && (!timer || (!dead && Date.now()>=due))) {
+      clearTimeout(timer);
+      send();
+    }
     const floor=q=>q.lift??q.lane??0;
     const relative=q=>{
       const angle=Math.atan2(q.x-p.x,p.z-q.z)-p.yaw;
@@ -7498,6 +7723,8 @@ globalThis.makeCoop=function(onMessage,onLoss,transport) {
       q.seen=clear && q.front>.64;
     };
     for(const q of peers) {
+      q.holding=q.to.holding;
+      q.gasp=q.to.gasp;
       const t=1-Math.exp(-dt*18);
       const dx=q.to.x-q.x,dz=q.to.z-q.z,d=Math.hypot(dx,dz);
       if(d>.003) {
@@ -7525,7 +7752,7 @@ globalThis.makeCoop=function(onMessage,onLoss,transport) {
       relative(stalker);
       if(!monster.remote) Object.assign(stalker,monster);
     }
-    return {peers,stalker,scene,chat};
+    return {peers,stalker,scene,chat,breath};
   }
   addEventListener('pagehide',()=>{
     if(key && transport) transport({key,leave:true}).catch(()=>{});
@@ -7747,6 +7974,11 @@ globalThis.makePlayStats=function() {
   let myId=0,paperDelay=0,previousProgress=0,listenNow=false;
   const burst=2.4;
   let stamina=burst,winded=false,rush=0,work=null,lastRolls=0;
+  let breathe=makeBreath(),air=breathe(0),settled=0,tremor=0,inhale=0,breathPointer=null;
+  function releaseBreath() {
+    keys.delete('Space');
+    breathPointer=null;
+  }
   let encounters=online?null:makeEncounters(CardboardMaze.seed,world), apparition=null;
   const stats=globalThis.makePlayStats?.();
   let coop,hostingRound=false;
@@ -7792,6 +8024,7 @@ globalThis.makePlayStats=function() {
   else if(window.setupLobby) window.setupLobby(multiplayer);
   function editChat(open) {
     typing=open;
+    releaseBreath();
     keys.clear();
     drag=null;
     resetStick();
@@ -8134,6 +8367,7 @@ globalThis.makePlayStats=function() {
     showChat(null);
     state='end';
     view.style.cursor='';
+    releaseBreath();
     keys.clear();
     play.hidden=true;
     if(document.pointerLockElement) document.exitPointerLock();
@@ -8155,6 +8389,8 @@ globalThis.makePlayStats=function() {
     grip=0;
     previousProgress=paperDelay=0;
     stamina=burst;winded=false;rush=0;work=null;lastRolls=0;
+    breathe=makeBreath();air=breathe(0);settled=tremor=inhale=0;
+    releaseBreath();
     listenNow=false;
     audio.reset?.();
     visited.clear();
@@ -8186,6 +8422,8 @@ globalThis.makePlayStats=function() {
     menu.hidden=false;
     play.hidden=true;
     $('#go span').textContent='Resume';
+    releaseBreath();
+    if(!coop) air=breathe(0);
     keys.clear();
     drag=null;
     resetStick();
@@ -8209,6 +8447,16 @@ globalThis.makePlayStats=function() {
   $('#rip').onclick=()=>paper('rip');
   $('#seal').onclick=()=>paper('seal');
   $('#listen').onclick=listen;
+  const holdButton=$('#holdBreath');
+  holdButton.onpointerdown=e=>{
+    if(typing || state!=='play' || breathPointer!==null) return;
+    e.preventDefault();
+    breathPointer=e.pointerId;
+    holdButton.setPointerCapture(breathPointer);
+  };
+  holdButton.onpointerup=holdButton.onpointercancel=holdButton.onlostpointercapture=e=>{
+    if(e.pointerId===breathPointer) breathPointer=null;
+  };
   $('#behind').onpointerdown=e=>{
     e.currentTarget.setPointerCapture(e.pointerId);
     keys.add('KeyQ');
@@ -8259,6 +8507,10 @@ globalThis.makePlayStats=function() {
       if(state!=='end' && !e.repeat && e.code==='Enter' && e.target.tagName!=='BUTTON') $('#go').onclick();
       return;
     }
+    if(e.code==='Space') {
+      e.preventDefault();
+      if(e.repeat) return;
+    }
     keys.add(e.code);
     if(e.repeat) return;
     if(e.code==='Escape'||e.code==='KeyP') pause();
@@ -8305,7 +8557,7 @@ globalThis.makePlayStats=function() {
   pad.onlostpointercapture=resetStick;
 
   const down=code=>keys.has(code)?1:0;
-  function step(dt) {
+  function step(dt,breathDt) {
     stats?.tick();
     const {sin,cos,hypot}=Math;
     intro=reduced?0:smooth(intro,0,6,dt);
@@ -8347,10 +8599,13 @@ globalThis.makePlayStats=function() {
     if(room) visited.add(room.id);
     for(let i=0;i<2;i++) clearance[i]=smooth(clearance[i],world.clearance(x,z,yaw,i*2-1,lane),30,dt);
     const viewYaw=yaw+glance*2.88;
-    const player={x,z,lane,id:myId,heading:yaw,yaw:viewYaw,pitch,motion,distance,phase};
+    const hold=!typing && (keys.has('Space') || breathPointer!==null);
+    const player={x,z,lane,id:myId,heading:yaw,yaw:viewYaw,pitch,motion,distance,phase,hold,scramble:!!pushing};
+    const previousGasp=air.gasp;
     if(work?.climb && height!==lane) player.lift=height;
     if(coop) {
       const snap=coop.update(player,dt,world);
+      air=snap.breath??breathe(breathDt,hold,pushing);
       showChat(snap.chat);
       if(peers.length!==snap.peers.length) notice((snap.peers.length+1)+' of 3 in the maze');
       peers=snap.peers;
@@ -8359,10 +8614,16 @@ globalThis.makePlayStats=function() {
       if(stalker?.escaped) {caught(true);return}
       apparition=encounterPose(snap.scene);
     } else {
+      air=breathe(breathDt,hold,pushing);
+      player.holding=air.holding;
+      player.gasping=air.gasping;
       world.travel?.(player,dt,travelled);
       stalker=hunt.update(dt,player);
       apparition=encounterPose(encounters(dt,[player],stalker));
     }
+    settled=smooth(settled,air.holding?1:0,air.holding?13:5,dt);
+    tremor=smooth(tremor,air.strain,16,dt);
+    inhale=air.gasp>previousGasp?1:Math.max(0,inhale-dt*1.1);
     if(stalker && !stalker.caught) {
       const angle=Math.atan2(stalker.x-x,z-stalker.z)-player.yaw;
       stalker.pan=sin(angle);
@@ -8385,18 +8646,20 @@ globalThis.makePlayStats=function() {
     story(dt,player);
     const hatch=world.hatch?.(x,z,lane);
     audio.update(dt,motion,roomMix,phase,stalker,peers,apparition,rush,stand,
-      {height,climbing:!!work?.climb,overhead:hatch?.dir===1 && hatch.mode==='solid'});
+      {height,climbing:!!work?.climb,overhead:hatch?.dir===1 && hatch.mode==='solid',
+        holding:air.holding,strain:air.strain,gasp:air.gasp});
     if(stalker?.caught) caught();
   }
   let previous=0, time=0;
   function frame(now) {
     requestAnimationFrame(frame);
     if(state!=='play' && now-previous<40) return;
-    const dt=Math.min(.09,(now-previous)/1000);
+    const elapsed=Math.max(0,(now-previous)/1000);
+    const dt=Math.min(.09,elapsed);
     previous=now;
     if(state==='end') return;
     if(state!=='pause') time+=dt;
-    if(state==='play') step(dt);
+    if(state==='play') step(dt,Math.min(.5,elapsed));
     const press=work?.pressure && !work.done && !work.failed?work.pressure:
       apparition?.type==='press'?apparition:null;
     const key=[Math.round(x),Math.round(z),lane,myId,press?.serial||0,world.revision].join(',');
@@ -8406,7 +8669,10 @@ globalThis.makePlayStats=function() {
     }
     const swaying=reduced?0:Math.sin(phase)*motion;
     const sway=(.013+.009*rush)*swaying;
-    const breath=reduced?0:Math.sin(time*1.35);
+    // Let the head settle as the chest goes still. The involuntary inhale
+    // lifts the shoulders quickly, then subsides over the next second.
+    const catchBreath=reduced?0:ease((1-inhale)*6)*ease(inhale*1.22);
+    const breath=reduced?0:(1-settled)*Math.sin(time*1.35)+2.4*catchBreath;
     // Turn around the base of the neck. Slide behind the shoulder in the
     // second half of the turn, keeping the eye inside the passage.
     const lean=(.222-.095*stand)*glance;
@@ -8427,13 +8693,14 @@ globalThis.makePlayStats=function() {
       x:x+sway*Math.cos(yaw)+ox*roomForHead-.055*intro, z:z+sway*Math.sin(yaw)+oz*roomForHead+.08*intro,
       y:.31+roomMix*.013+1.235*stand+.004*breath+(.117-.098*stand)*glance+
         (reduced?0:(.012+.009*rush)*motion*Math.sin(2*phase)),
-      yaw:yaw+intro*(.044+.005*breath)+2.88*glance, pitch:pitch-.087-.074*stand+.11*intro+.047*glance,
+      yaw:yaw+intro*(.044+.005*breath)+2.88*glance, pitch:pitch-.087-.074*stand+.11*intro+.047*glance+.009*catchBreath,
       roll:swaying*(.011+.014*rush)+intro*.021-.047*glance,
       shift:(innerWidth>innerHeight?.33:0)*intro,
       focal:1.33+intro*.17,
       bodyX:x,bodyZ:z,heading:yaw,glance,forwardMotion,sideMotion,spine:world.spine,grip,gripSide,id:myId,
       arms:intro<.42,phase,time,motion,roomMix,stalker:stalker?.hidden?null:stalker,clearance,peers,apparition,roof:world.roof,
-      rush,stand,work,press,supplies:world.supplies,lane,floor:world.floor,reduced
+      rush,stand,work,press,supplies:world.supplies,lane,floor:world.floor,reduced,
+      holding:air.holding,strain:reduced?0:tremor
     };
     // Pivot around the neck when looking down. Keep the eyes in front
     // of the shoulders and keep both palms in the lower field of view.
