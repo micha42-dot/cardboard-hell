@@ -2797,23 +2797,47 @@ globalThis.makeWorld = function (m) {
   const taken=new Set(),stock=new Map(),supplies=[];
   const rolls=(id=0)=>stock.get(id)||0;
   const cutters=new Set(),hasCutter=(id=0)=>cutters.has(id);
-  // A cutter is personal and reusable. The next one is a second chance
-  // for someone who passed the first, or joined further down the tunnel.
-  function tool(x,z) {
-    if(x===0 && (z===-2 || z===-7))
-      return {cutter:true,x:z===-2?.15:-.14,z,yaw:z===-2?1.08:-.92};
-    if(x%2 || z%2 || Math.hypot(x,z)<13 || base(x,z)!==1 || seam(x,z)) return;
-    const rnd=random(x+145,z-377);
-    if(rnd()>.035 || taken.has(keyOf(x,z)) || supply(x,z)) return;
-    return {cutter:true,x:x+(rnd()-.5)*.3,z,yaw:Math.PI*rnd()};
+  // Only solo or the host advances this clock. Send the actual finds to
+  // peers once, rather than streaming timers or trusting client inventory.
+  const search=new Map(),toolSpots=new Map();
+  function travel(p,dt,d) {
+    const id=p.id??0;
+    if(hasCutter(id) || p.paused || p.dead || p.lift!=null || !(dt>0 && d>0)) return;
+    const remaining=(search.get(id)??(65+25*random(147+id,-379)()))-Math.min(dt,1,d/.55);
+    if(remaining>0 || p.lane) {search.set(id,Math.max(0,remaining));return}
+    // Cover the exits from the current stretch, including the way back.
+    // Objects draw within 4.5 m, so a blade never pops up under the eye.
+    const spots=toolSpots.get(id)||[],added=[];
+    const queue=[[Math.round(p.x),Math.round(p.z),0]],seen=new Set();
+    for(const [x,z,n] of queue) {
+      const key=keyOf(x,z);
+      if(seen.has(key) || !cell(x,z)) continue;
+      seen.add(key);
+      if(n>=5 && Math.hypot(x-p.x,z-p.z)>4.85 && base(x,z)===1 &&
+         !seam(x,z) && !taken.has(key) && !supply(x,z)) {
+        // A knife two metres away may be behind a wall. Continue down
+        // this branch until there is room for a separate, reachable find.
+        if(spots.some(q=>Math.round(q.x)===x && q.z===z)) continue;
+        const close=q=>Math.hypot(x-q.x,z-q.z)<2.5;
+        if(!spots.some(close) && !added.some(close)) {
+          const rnd=random(x+145,z-377);
+          added.push({cutter:true,x:x+(rnd()-.5)*.3,z,yaw:Math.PI*rnd()});
+          continue;
+        }
+      }
+      if(n<15) for(const [a,b] of dirs) queue.push([x+a,z+b,n+1]);
+    }
+    // If someone missed a blade, give them another chance further on.
+    search.set(id,spots.length || added.length?24:3);
+    if(added.length) {
+      const recent=spots.filter(q=>Math.hypot(q.x-p.x,q.z-p.z)<24);
+      toolSpots.set(id,recent.concat(added));
+      revision++;
+    }
   }
   function inReach(p) {
     if(p.lane || p.lift!=null || hasCutter(p.id)) return;
-    const x=Math.round(p.x),z=Math.round(p.z);
-    for(const [a,b] of [[0,0],...dirs]) {
-      const item=tool(x+a,z+b);
-      if(item && Math.hypot(p.x-item.x,p.z-item.z)<.74) return item;
-    }
+    return toolSpots.get(p.id??0)?.find(item=>Math.hypot(p.x-item.x,p.z-item.z)<.74);
   }
   // Everyone sees the same loose rolls. Only the host awards the first
   // crawler to reach each one, even if two clients arrive together.
@@ -2846,6 +2870,8 @@ globalThis.makeWorld = function (m) {
     return true;
   }
   function loseTape(id) {
+    search.delete(id);
+    if(toolSpots.delete(id)) revision++;
     const lost=cutters.delete(id);
     if(stock.delete(id) || lost) revision++;
   }
@@ -2952,6 +2978,8 @@ globalThis.makeWorld = function (m) {
     if(op==='take') {
       if(!inReach(p)) return 'No box cutter in reach';
       cutters.add(p.id??0);
+      toolSpots.delete(p.id??0);
+      search.delete(p.id??0);
       revision++;
       return 'Box cutter taken';
     }
@@ -3383,7 +3411,7 @@ globalThis.makeWorld = function (m) {
   function snapshot() {
     return {walls:[...cuts.values()],openings:[...opened],slits:[...slits.keys()],
       acrossZ:[...slits].filter(([,alongZ])=>alongZ).map(([id])=>id),cutters:[...cutters],
-      changed:[...changed],taken:[...taken],stock:[...stock],progress,noise};
+      toolSpots:[...toolSpots],changed:[...changed],taken:[...taken],stock:[...stock],progress,noise};
   }
   function apply(state) {
     if(!state) return;
@@ -3395,7 +3423,8 @@ globalThis.makeWorld = function (m) {
       const [x,z]=id.split(',').map(Number),h=hatch(x,z);
       if(h) editPanel(h,false,!!state.acrossZ?.includes(id));
     }
-    taken.clear();stock.clear();cutters.clear();
+    taken.clear();stock.clear();cutters.clear();toolSpots.clear();
+    for(const [id,spots] of state.toolSpots||[]) toolSpots.set(id,spots);
     for(const id of state.cutters||[]) cutters.add(id);
     for(const key of state.taken||[]) taken.add(key);
     for(const [id,n] of state.stock||[]) stock.set(id,n);
@@ -3903,7 +3932,7 @@ globalThis.makeWorld = function (m) {
   // A slit admits light and sight. Only a full tear adds a route.
   function nearby(px,pz,lane=0,id=0) {
     supplies.length=0;
-    const equipped=hasCutter(id);
+    const spots=toolSpots.get(id);
     const pending=[[Math.round(px),Math.round(pz),0,lane]], seen=new Set(), visible=[];
     for(let i=0;i<pending.length;i++) {
       const [x,z,n,level]=pending[i], key=nodeKey(x,z,level);
@@ -3914,7 +3943,7 @@ globalThis.makeWorld = function (m) {
       if(!r && !level && n<=6) {
         const roll=supply(x,z);
         if(roll) supplies.push(roll);
-        const blade=!equipped && tool(x,z);
+        const blade=spots?.find(q=>Math.round(q.x)===x && Math.round(q.z)===z);
         if(blade) supplies.push(blade);
       }
       const id=r?'r'+r.id:key;
@@ -4048,7 +4077,7 @@ globalThis.makeWorld = function (m) {
   }
   return {nearby,free,aim,syncMarks,mark:(...pose)=>toggle(aim(...pose)),clearance,spine,roof,
     hatch,peelingSheet,floor,profile,links,trace,visible,
-    supplies,collect,rolls,loseTape,hasCutter,patch,occupied,peel,bladePath,score,
+    supplies,collect,rolls,loseTape,travel,hasCutter,patch,occupied,peel,bladePath,score,
     offer,action,observe,snapshot,apply,route,atCord,edited:(x,z)=>cuts.has(keyOf(x,z)),get revision(){return revision},
     get noise(){return noise},get progress(){return progress}};
 };
@@ -6669,6 +6698,9 @@ globalThis.makeSession=function(token) {
       const budget=Math.max(1,(Date.now()-p.last)*.0023+.4);
       if(d>budget || !world.free(x,z,.161,lane) ||
           !canClimb(p,{x,z,lane,lift},msg.via,budget)) return send(400);
+      // Only count displacement between two live, validated poses.
+      if(!paused && !p.paused && p.lift==null && lift==null && p.lane===lane)
+        world.travel({id:p.id,x,z,lane},(Date.now()-p.last)/1000,d);
       p.distance+=d;
       Object.assign(p,{x,z,lane,lift,yaw,heading,pitch,motion,phase,paused:!!paused});
       if(!paused && onBase(p)) world.collect(p);
@@ -7764,6 +7796,7 @@ globalThis.makeMouseLook=function(view,playing,look,pause,joining) {
       if(stalker?.escaped) {caught(true);return}
       apparition=encounterPose(snap.scene);
     } else {
+      world.travel?.(player,dt,travelled);
       stalker=hunt.update(dt,player);
       apparition=encounterPose(encounters(dt,[player],stalker));
     }
