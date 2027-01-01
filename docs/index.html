@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#170e09">
   <meta name="match-server" content="">
+  <meta name="play-stats" content="https://cardboard-hell-stats.mellowhazelnut2.chatgpt.site/event">
   <title>Cardboard Hell</title>
   <link rel="icon" href="data:,">
   <style>
@@ -34,6 +35,13 @@ svg {fill:none;stroke:currentColor;stroke-width:1.75;stroke-linejoin:round;width
 .icon:hover,.icon:active {color:white}
 .icon .off,.icon.active .on {display:none}
 .icon.active .off {display:inline}
+#statsChoice {position:absolute;bottom:max(2vh,env(safe-area-inset-bottom));right:3.3vw;z-index:2;display:flex;align-items:center;font:14px var(--type);text-shadow:0 1px 5px #000;color:#e5ded2}
+#statsChoice label,#statsInfo {display:flex;align-items:center;cursor:pointer;min-height:44px}
+#statsInfo {justify-content:center;min-width:36px;font-weight:bold;text-decoration:underline;text-underline-offset:.2em}
+#shareStats {margin:0 9px 0 0;width:17px;height:17px;accent-color:var(--red)}
+@media (max-aspect-ratio:6/5) {
+  #statsChoice {right:auto;left:4vw;top:max(3vh,env(safe-area-inset-top));bottom:auto;font-size:13px}
+}
 .intro {
   position:absolute;top:50%;left:5.7vw;
   transform:translateY(-50%) rotate(-4deg);transform-origin:54% 46%;
@@ -158,6 +166,10 @@ dialog .close {position:absolute;top:8px;right:10px;width:44px;height:44px;font:
 <body>
   <canvas id="view" aria-label="First-person cardboard maze"></canvas>
   <main id="menu">
+    <div id="statsChoice" hidden>
+      <label><input type="checkbox" id="shareStats"> Share play stats</label>
+      <button id="statsInfo" aria-label="About play statistics" aria-haspopup="dialog">?</button>
+    </div>
     <div class="actions">
       <button id="sound" class="icon" title="Mute sound (M)" aria-label="Mute sound">
         <svg viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3z"/><path class="on" d="M16 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/><path class="off" d="m16 9 6 6m0-6-6 6"/></svg>
@@ -180,6 +192,14 @@ dialog .close {position:absolute;top:8px;right:10px;width:44px;height:44px;font:
       </div>
     </div>
   </main>
+  <dialog id="statsHelp" aria-labelledby="statsTitle">
+    <button id="closeStats" class="close" aria-label="Close play statistics">×</button>
+    <h2 id="statsTitle">Share play stats</h2>
+    <p>Optional and off by default. Help us see how many people enter the maze and how many stay past five minutes.</p>
+    <p>If you opt in, this browser saves your choice and the last day you started a run. It sends the day, whether it’s your first start today, solo or co-op role, the five-minute milestone, active play time and how the run ended.</p>
+    <p>The counter runs on ChatGPT Sites with Cloudflare. It stores daily totals only. It receives no chat, invite codes or player IDs. Like any web service, the host processes your network address to deliver requests.</p>
+    <p>Uncheck “Share play stats” in the menu to stop sharing and clear the saved choice and date. You can play either way.</p>
+  </dialog>
   <dialog id="help" class="controls" aria-labelledby="helpTitle">
     <button id="closeHelp" class="close" aria-label="Close controls">×</button>
     <h2 id="helpTitle">Controls</h2>
@@ -7164,6 +7184,87 @@ globalThis.makeMouseLook=function(view,playing,look,pause,joining) {
 
 </script>
   <script>
+// Only the published game can opt in. Never send a replayable browser
+// identifier, a room code, or the URL of the game.
+globalThis.makePlayStats=function() {
+  if(location.origin!=='https://micha42-dot.github.io' ||
+     !location.pathname.startsWith('/cardboard-hell/') ||
+     navigator.globalPrivacyControl || navigator.doNotTrack==='1') return;
+  const $=s=>document.querySelector(s);
+  const endpoint=$('meta[name="play-stats"]')?.content;
+  if(!endpoint?.startsWith('https://')) return;
+  const pref='cardboard.stats.optIn',lastDay='cardboard.stats.day';
+  const box=$('#shareStats');
+  let run=null,enabled=false;
+  try { enabled=localStorage.getItem(pref)==='yes' } catch {}
+  box.checked=enabled;
+  $('#statsChoice').hidden=false;
+  $('#statsInfo').onclick=()=>$('#statsHelp').showModal();
+  $('#closeStats').onclick=()=>$('#statsHelp').close();
+  box.onchange=()=>{
+    enabled=box.checked;
+    if(!enabled) run=null;
+    try {
+      if(enabled) localStorage.setItem(pref,'yes');
+      else {localStorage.removeItem(pref);localStorage.removeItem(lastDay)}
+    } catch {}
+  };
+  addEventListener('storage',e=>{
+    if(e.key!==pref && e.key!==null) return;
+    box.checked=enabled=e.newValue==='yes';
+    if(!enabled) run=null;
+  });
+  function send(event,seconds,first=false) {
+    const {day,mode}=run;
+    try {
+      fetch(endpoint,{
+        method:'POST',mode:'cors',credentials:'omit',referrerPolicy:'no-referrer',
+        keepalive:true,redirect:'error',headers:{'Content-Type':'text/plain;charset=UTF-8'},
+        body:JSON.stringify({day,mode,event,first,seconds})
+      }).catch(()=>{});
+    } catch {} // No retries or dependency on the counter to play.
+  }
+  function start(mode) {
+    if(!enabled || run) return;
+    const day=new Date().toISOString().slice(0,10);
+    let first=false;
+    try {
+      first=localStorage.getItem(lastDay)!==day;
+      if(first) localStorage.setItem(lastDay,day);
+    } catch {first=false}
+    run={mode,day,at:performance.now(),elapsed:0,five:false};
+    send('start',0,first);
+  }
+  function tick() {
+    if(!run || run.at===null) return;
+    const now=performance.now();
+    run.elapsed+=Math.max(0,now-run.at);
+    run.at=now;
+    if(!run.five && run.elapsed>=300000) {
+      run.five=true;
+      send('five',300);
+    }
+  }
+  function pause() {
+    if(!run) return;
+    tick();
+    run.at=null;
+  }
+  function resume() {
+    if(run && run.at===null) run.at=performance.now();
+  }
+  function end(outcome) {
+    if(!run) return;
+    tick();
+    send(outcome,Math.min(86400,Math.floor(run.elapsed/1000)));
+    run=null;
+  }
+  addEventListener('pagehide',e=>e.persisted?pause():end('quit'));
+  return {start,pause,resume,tick,end};
+};
+
+</script>
+  <script>
 (() => {
   const $ = s=>document.querySelector(s);
   const view=$('#view'), menu=$('#menu'), play=$('#play'), audio=CardboardAudio;
@@ -7206,8 +7307,10 @@ globalThis.makeMouseLook=function(view,playing,look,pause,joining) {
   const burst=2.4;
   let stamina=burst,winded=false,rush=0,work=null,lastRolls=0;
   let encounters=online?null:makeEncounters(CardboardMaze.seed,world), apparition=null;
-  let coop;
+  const stats=globalThis.makePlayStats?.();
+  let coop,hostingRound=false;
   function multiplayer(seed,transport,label,hosting=false) {
+    hostingRound=hosting;
     if(hosting) $('#quit').textContent=$('#home').textContent='Main menu · End hosted game';
     if(!online) {
       CardboardMaze.reset(seed);
@@ -7222,6 +7325,7 @@ globalThis.makeMouseLook=function(view,playing,look,pause,joining) {
       loaded='';
     },()=>{
       pause();
+      stats?.end('quit');
       connected=false;
       $('#lan').textContent='Connection lost. Reload to rejoin.';
       $('#go span').textContent='Reconnect';
@@ -7561,15 +7665,23 @@ globalThis.makeMouseLook=function(view,playing,look,pause,joining) {
         return;
       } finally {joining=false}
     }
+    const resuming=state==='pause';
     state='play';
     $('#modes').hidden=true;
     menu.hidden=true;
     play.hidden=false;
     view.style.cursor='none';
     audio.start();
+    if(resuming) stats?.resume();
+    else {
+      stats?.start(coop?(hostingRound?'host':'guest'):'solo');
+      // Rejoining after a death starts a new life in the same room.
+      hostingRound=false;
+    }
     if(!distance && !online) notice(touch?'Tap Listen to follow the rain':'Press L to listen for rain');
   }
   function caught(escaped=false) {
+    stats?.end(escaped?'escaped':'caught');
     work=null;
     showChat(null);
     state='end';
@@ -7618,6 +7730,7 @@ globalThis.makeMouseLook=function(view,playing,look,pause,joining) {
     if(state!=='play') return;
     showChat(null);
     state='pause';
+    stats?.pause();
     view.style.cursor='';
     if(coop) coop.pause();
     audio.pause(true);
@@ -7635,6 +7748,7 @@ globalThis.makeMouseLook=function(view,playing,look,pause,joining) {
   $('#quit').onclick=$('#home').onclick=async()=>{
     if(joining) return;
     joining=true;
+    stats?.end('quit');
     audio.pause(true);
     if(coop?.leave) await Promise.race([coop.leave(),new Promise(resolve=>setTimeout(resolve,700))]);
     location.reload();
@@ -7667,7 +7781,7 @@ globalThis.makeMouseLook=function(view,playing,look,pause,joining) {
   addEventListener('blur',pause);
   document.addEventListener('visibilitychange',()=>{ if (document.hidden) pause() });
   addEventListener('keydown',e=>{
-    if($('#lobby').open || $('#help').open) return;
+    if($('#lobby').open || $('#help').open || $('#statsHelp').open) return;
     if(state!=='play' && (e.code==='ArrowDown' || e.code==='ArrowUp')) {
       const buttons=[...document.querySelectorAll((state==='end'?'#end':'#menu')+' .choice')]
         .filter(el=>el.offsetWidth && !el.disabled);
@@ -7744,6 +7858,7 @@ globalThis.makeMouseLook=function(view,playing,look,pause,joining) {
 
   const down=code=>keys.has(code)?1:0;
   function step(dt) {
+    stats?.tick();
     const {sin,cos,hypot}=Math;
     intro=reduced?0:smooth(intro,0,6,dt);
     mouse.step(dt);
