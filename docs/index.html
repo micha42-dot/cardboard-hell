@@ -3800,7 +3800,8 @@ globalThis.makeWorld = function (m) {
         }
         prev=next;
       }
-      const folded=[at(.277,-.263,.006),at(.292,-.12,.004),at(.311,-.059,.024),at(.294,.008,.047)];
+      // Keep loose tape out of the flat palm's contact patch on either side.
+      const folded=[at(.277,-.263,.006),at(.292,-.12,.004),at(.311,-.059,.006),at(.294,.008,.008)];
       for(let i=1;i<folded.length;i++) tape(folded[i-1],folded[i],[.024,0,0],1.19);
     }
   }
